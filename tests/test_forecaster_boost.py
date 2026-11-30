@@ -221,9 +221,11 @@ class SwitchTests(LedgerCase):
             self.assertFalse(spend.boost_room(FABLE, 20.0))
 
     def test_the_room_check_before_each_call(self):
-        self.write(call(NOW - timedelta(hours=1), 14.5, model="claude-fable-5-2"))
+        # The real clock: boost_room counts the cycle it is called in.
+        now = datetime.now(timezone.utc)
+        self.write(call(now - timedelta(seconds=1), 14.5, model="claude-fable-5-2"))
         self.assertTrue(spend.boost_room(FABLE, 15.0))
-        self.write(call(NOW, 0.5, model="claude-fable-5-2"))
+        self.write(call(now, 0.5, model="claude-fable-5-2"))
         self.assertFalse(spend.boost_room(FABLE, 15.0))
 
 
@@ -236,22 +238,33 @@ class LedgerHistoryTests(LedgerCase):
         self.assertIsNone(spend.forecaster_boost(NOW, "market_pulse"))
         self.assertIsNotNone(spend.forecaster_boost(NOW, "test"))
 
-    def test_the_cap_survives_the_cycle_reset_and_the_end_of_run_pruning(self):
-        """The cycle resets on the 28th, the credit lapses on the 30th: what
-        Fable spent on the 26th and 27th still counts on the 29th."""
+    def test_the_cap_is_per_cycle_and_survives_the_end_of_run_pruning(self):
+        """FORECASTER_BOOST_MAX_USD is handed back when the cycle (the credit)
+        renews: what Fable spent on the 26th and 27th is last cycle's on the
+        29th, and this cycle's dollars still count after after_run prunes."""
         self.history(usd_per_day=1.0, days=30)  # Opus, 28 Oct to 26 Nov
         self.write(call(datetime(2026, 11, 26, 20, tzinfo=timezone.utc), 9.0, model="claude-fable-5-2"),
                    call(datetime(2026, 11, 27, 20, tzinfo=timezone.utc), 6.0, model="claude-fable-5-2"),
-                   call(datetime(2026, 11, 28, 13, tzinfo=timezone.utc), 1.0))
+                   call(datetime(2026, 11, 28, 13, tzinfo=timezone.utc), 1.0),
+                   call(datetime(2026, 11, 28, 14, tzinfo=timezone.utc), 2.5, model="claude-fable-5-2"))
         now = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
-        self.on(FORECASTER_BOOST_MAX_USD="16")
-        self.assertAlmostEqual(spend.month_spend(spend.load(), now), 1.0)  # the new cycle
-        self.assertAlmostEqual(spend.forecaster_boost(now, "futureeval").spent, 15.0)
+        self.on(FORECASTER_BOOST_MAX_USD="3")
+        self.assertAlmostEqual(spend.month_spend(spend.load(), now), 3.5)  # the new cycle
+        self.assertAlmostEqual(spend.boost_spent(spend.load(), FABLE), 17.5)  # the whole file
+        self.assertAlmostEqual(spend.forecaster_boost(now, "futureeval").spent, 2.5)
         with mock.patch("builtins.print"):
             spend.after_run(now, send=lambda _text: True)
-        self.assertAlmostEqual(spend.forecaster_boost(now, "futureeval").spent, 15.0)
-        self.on(FORECASTER_BOOST_MAX_USD="15")
+        self.assertAlmostEqual(spend.forecaster_boost(now, "futureeval").spent, 2.5)
+        self.on(FORECASTER_BOOST_MAX_USD="2.5")
         self.assertIsNone(spend.forecaster_boost(now, "futureeval"))
+
+    def test_the_room_check_counts_this_cycle_only(self):
+        self.history()
+        cycle = spend.month_start(datetime.now(timezone.utc))
+        self.write(call(cycle - timedelta(hours=1), 50.0, model="claude-fable-5-2"),
+                   call(cycle + timedelta(minutes=1), 4.0, model="claude-fable-5-2"))
+        self.assertTrue(spend.boost_room(FABLE, 5.0))
+        self.assertFalse(spend.boost_room(FABLE, 4.0))
 
 
 class DegradedAlertTests(unittest.TestCase):
@@ -475,7 +488,7 @@ class ChainTests(LedgerCase):
 
     def test_once_the_cap_is_reached_fable_is_not_even_asked(self):
         os.environ["SPEND_LEDGER_PATH"] = self.path
-        self.write(call(NOW, 15.0, model="claude-fable-5-2"))
+        self.write(call(datetime.now(timezone.utc), 15.0, model="claude-fable-5-2"))
         fake = ByModel(**{"claude-fable-5-2": reply("Probability: 80%"),
                           "claude-opus-5-5": reply("Probability: 37%")})
         prediction = self.predict(self.bot(BOTMOD.boost_forecaster(BOOST)), fake)

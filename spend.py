@@ -321,8 +321,10 @@ def calls(lines: Iterable[dict]) -> list[dict]:
 def cycle_day() -> int:
     """The day of the month the Claude credit renews, CLAUDE_BUDGET_CYCLE_DAY
     (1-28; 1, the default, is the calendar month). The owner's Max-plan
-    credit renews on the 28th (2026-10-24), so "this month" in every figure
-    and alert here means the cycle that began on the last 28th."""
+    credit renews on the 27th (the Console, 2026-12-01: granted 27 Nov,
+    lapses 27 Dec 10:05 UTC; it was set to the 28th until then), so "this
+    month" in every figure and alert here means the cycle that began on the
+    last 27th."""
     try:
         day = int(os.environ.get("CLAUDE_BUDGET_CYCLE_DAY", "").strip() or 1)
     except ValueError:
@@ -492,7 +494,9 @@ BUDGET_FORECASTER_FALLBACK = "anthropic/claude-haiku-5-5"
 # eating the month. Off unless both FORECASTER_BOOST_MODEL and
 # FORECASTER_BOOST_UNTIL are set (repository variables), and off again on its
 # own after UNTIL. Every doubt turns it off: off is today's chain, which is
-# the safe side.
+# the safe side. From December (2026-12-01) the cap is per budget cycle, with
+# the cycle on the credit's renewal day (27th): Fable 5.2 at three samples,
+# its own cap, and the pace check below to keep the month inside the budget.
 
 #: Where the boost may forecast: the two that pay and are scored on the
 #: forecast it would make, and Test Bot's practice questions. Never
@@ -506,7 +510,7 @@ class ForecasterBoost(NamedTuple):
     model: str      # "anthropic/<api id>", as ClaudeLlm takes it
     samples: int    # forecasts per question
     spent: float    # dollars the ledger already holds for this model
-    cap: float      # FORECASTER_BOOST_MAX_USD
+    cap: float      # FORECASTER_BOOST_MAX_USD, per budget cycle
 
 
 _boost_noted: set[str] = set()
@@ -543,15 +547,18 @@ def _boost_cap() -> float:
     return cap if math.isfinite(cap) else BOOST_MAX_USD
 
 
-def boost_spent(lines: Iterable[dict], model: str) -> float:
-    """Every dollar the ledger holds for ``model``, in any phase, tournament
-    or cycle. Over the whole file, not this cycle: the cycle resets on the
-    28th and the credit lapses on the 30th, and month_spend would hand the cap
-    back in between. The file keeps KEEP_DAYS (70) of lines whatever the
-    cycle, longer than any boost should last; a lost ledger (the 2026-10-30
-    reset) is caught by forecaster_boost's history check."""
+def boost_spent(lines: Iterable[dict], model: str, since: datetime | None = None) -> float:
+    """Every dollar the ledger holds for ``model`` since ``since`` (the
+    budget cycle's start, in production), in any phase or tournament. So
+    FORECASTER_BOOST_MAX_USD is a cap per cycle, handed back when the credit
+    renews: that needs CLAUDE_BUDGET_CYCLE_DAY on the renewal day (27 since
+    2026-12-01; in November the cycle reset on the 28th and the credit lapsed
+    on the 30th, so the cap counted the whole file). ``since`` None counts the
+    whole file, which keeps KEEP_DAYS (70) of lines; a lost ledger (the
+    2026-10-30 reset) is caught by forecaster_boost's history check."""
     names = {model, model.partition("/")[2]}
-    return sum(l.get("usd", 0.0) for l in calls(lines) if l.get("model") in names)
+    return sum(l.get("usd", 0.0) for l in calls(lines)
+               if l.get("model") in names and (since is None or _when(l) >= since))
 
 
 def forecaster_boost(now: datetime | None = None,
@@ -606,7 +613,7 @@ def forecaster_boost(now: datetime | None = None,
             _boost_off("pace")
             return None
         cap = _boost_cap()
-        spent = boost_spent(lines, model)
+        spent = boost_spent(lines, model, month_start(now))
         if spent >= cap:
             _boost_off("cap")
             return None
@@ -623,7 +630,7 @@ def boost_room(model: str, cap: float) -> bool:
     only at the start. The overshoot is what is in flight at once. False on
     any error: the next model in the chain answers."""
     try:
-        return boost_spent(load(), model) < cap
+        return boost_spent(load(), model, month_start(datetime.now(timezone.utc))) < cap
     except Exception as exc:  # noqa: BLE001
         _warn_once("boost", exc)
         return False
