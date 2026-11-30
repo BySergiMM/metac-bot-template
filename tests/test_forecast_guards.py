@@ -335,3 +335,30 @@ class ProbabilityReaderTests(unittest.TestCase):
         start = src.index("async def _binary_prompt_to_forecast")
         body = src[start:src.index("def _verbatim_probability", start)]
         self.assertLess(body.index("self._verbatim_probability("), body.index("structure_output("))
+
+
+class AlignOptionNamesTests(unittest.TestCase):
+    OPTS = ["Dallas Mavericks", "San Antonio Spurs", "Other"]
+
+    def test_exact_names_pass_through(self):
+        self.assertEqual(fg.align_option_names(list(self.OPTS), self.OPTS), self.OPTS)
+
+    def test_case_and_spacing_map_back(self):
+        got = fg.align_option_names(["other", " dallas  mavericks", "SAN ANTONIO SPURS"], self.OPTS)
+        self.assertEqual(got, ["Other", "Dallas Mavericks", "San Antonio Spurs"])
+
+    def test_letters_map_by_the_prompt_order(self):
+        # 46800, 2026-11-30: a forecast came back as A..F.
+        self.assertEqual(fg.align_option_names(["A", "B", "C"], self.OPTS), self.OPTS)
+        self.assertEqual(fg.align_option_names(["Option_C", "option a", "B"], self.OPTS),
+                         ["Other", "Dallas Mavericks", "San Antonio Spurs"])
+
+    def test_unknown_or_partial_names_raise(self):
+        for names in (["A", "B"], ["A", "B", "D"], ["A", "A", "B"],
+                      ["Dallas Mavericks", "Spurs", "Other"], ["A", "San Antonio Spurs", "Other"]):
+            with self.subTest(names=names), self.assertRaises(ValueError):
+                fg.align_option_names(names, self.OPTS)
+
+    def test_a_single_letter_option_is_a_name_not_an_index(self):
+        opts = ["B", "A", "C"]
+        self.assertEqual(fg.align_option_names(["A", "B", "C"], opts), ["A", "B", "C"])

@@ -838,10 +838,16 @@ class SummerTemplateBot2026(ForecastBot):
         floored = forecast_guards.floor_options(
             [o.probability for o in predicted_option_list.predicted_options]
         )
+        # The question's own option names, so the SDK's average across the
+        # forecasts never meets "A".."F" next to the real names (2026-11-30).
+        names = forecast_guards.align_option_names(
+            [o.option_name for o in predicted_option_list.predicted_options],
+            list(question.options),
+        )
         predicted_option_list = PredictedOptionList(
             predicted_options=[
-                PredictedOption(option_name=o.option_name, probability=p)
-                for o, p in zip(predicted_option_list.predicted_options, floored)
+                PredictedOption(option_name=name, probability=p)
+                for name, p in zip(names, floored)
             ]
         )
 

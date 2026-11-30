@@ -134,6 +134,40 @@ def floor_options(probabilities: list[float], floor: float | None = None) -> lis
     return out
 
 
+def _option_key(name: str) -> str:
+    return " ".join(str(name).split()).casefold()
+
+
+_LETTER = re.compile(r"^(?:option[\s_]*)?([a-z])$")
+
+
+def align_option_names(names: list[str], options: list[str]) -> list[str]:
+    """``names`` (a parsed multiple-choice forecast, in its order) as the
+    question's own option names, or ValueError.
+
+    The prompt ends with the template's "Option_A: Probability_A" lines, and
+    some calls answer with the letters ("A", "Option_B") instead of the
+    names. The parser then keeps the letters, and the SDK, which averages the
+    forecasts by option name, rejects the whole question as soon as one
+    forecast's names differ from another's: 46800 failed every run on
+    2026-11-30 this way. Exact names, names that differ only in case or
+    spacing, and letters A, B, ... (the prompt's order, which is
+    question.options') all map back; anything else raises, so that one
+    forecast is dropped (sample_failed) and the others still count."""
+    if len(names) != len(options) or len(set(map(_option_key, names))) != len(names):
+        raise ValueError("option count or duplicates do not match the question")
+    by_key = {_option_key(o): o for o in options}
+    out = [by_key.get(_option_key(n)) for n in names]
+    if all(out):
+        return out
+    letters = [_LETTER.match(_option_key(n)) for n in names]
+    if all(letters):
+        index = [ord(m.group(1)) - ord("a") for m in letters]
+        if sorted(index) == list(range(len(options))):
+            return [options[i] for i in index]
+    raise ValueError("option names do not match the question's")
+
+
 def read_percentiles(text: str) -> list[tuple[float, float]] | None:
     """The six "Percentile N: value" lines, read verbatim, as (0.1, value)...
 
