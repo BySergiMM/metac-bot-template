@@ -501,7 +501,23 @@ class WorkflowInvariants(unittest.TestCase):
         steps = self._production_steps()
         self.assertLess(steps[self.MARKET_PULSE_STEP][0], steps[self.CUP_STEP][0])
         for name in (self.MARKET_PULSE_STEP, self.CUP_STEP):
-            self.assertEqual(steps[name][1].get("if"), "${{ !cancelled() }}", name)
+            self.assertEqual(steps[name][1].get("if"),
+                             "${{ !cancelled() && steps.ledger_guard.outcome != 'failure' }}", name)
+
+    def test_a_lost_ledger_on_the_self_hosted_runner_stops_the_run(self):
+        """2026-12-06: on gl65 the restore missed (no zstd in the image) and
+        the budget read $0. There a miss must fail the job before Run bot,
+        and the steps that run on !cancelled() must skip; on GitHub's
+        runners a miss still starts a new history."""
+        steps = self._production_steps()
+        guard = steps["Stop if the self-hosted runner lost the spend ledger"]
+        self.assertEqual(guard[1]["id"], "ledger_guard")
+        self.assertEqual(guard[1]["if"], "runner.environment == 'self-hosted' "
+                         "&& steps.ledger.outputs.cache-matched-key == ''")
+        self.assertIn("exit 1", guard[1]["run"])
+        self.assertLess(steps["Restore the spend ledger"][0], guard[0])
+        self.assertLess(guard[0], steps["Run bot"][0])
+        self.assertNotIn("continue-on-error", guard[1])
 
     def test_the_cp_pool_weight_is_a_variable_that_defaults_to_off(self):
         env = self._production()["jobs"]["forecast_job"]["env"]

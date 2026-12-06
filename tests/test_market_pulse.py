@@ -177,8 +177,10 @@ class WiringTests(unittest.TestCase):
         steps = self._steps()
         cup = "Forecast new Metaculus Cup questions (practice)"
         self.assertLess(steps[self.STEP][0], steps[cup][0])
-        self.assertEqual(steps[self.STEP][1].get("if"), "${{ !cancelled() }}")
-        self.assertEqual(steps[cup][1].get("if"), "${{ !cancelled() }}")
+        # ... except the self-hosted runner's ledger guard (2026-12-06).
+        guarded = "${{ !cancelled() && steps.ledger_guard.outcome != 'failure' }}"
+        self.assertEqual(steps[self.STEP][1].get("if"), guarded)
+        self.assertEqual(steps[cup][1].get("if"), guarded)
 
     def test_market_pulse_gets_the_same_credentials_as_run_bot(self):
         steps = self._steps()
