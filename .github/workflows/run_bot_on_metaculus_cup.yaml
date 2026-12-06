@@ -36,7 +36,12 @@ concurrency:
 # Daily job to run the simple forecast bot
 jobs:
   forecast_job:
-    runs-on: ubuntu-latest # determines the machine that will run the job - keep as is
+    # The owner's ephemeral runner on gl65 (2026-12-06): GitHub stopped this
+    # fork's workflows twice "due to the scale of GitHub Actions usage" (7 Nov,
+    # 6 Dec), at ~48 hosted runs a day. One throwaway container per job,
+    # isolated from the home network; only schedule/dispatch reach it, and
+    # every external fork PR needs approval (CI stays on ubuntu-latest).
+    runs-on: [self-hosted, gl65]
     steps: # sets up the steps that will be run in order
       # setup repository with all necessary dependencies - keep as is
       - name: Check out repository
