@@ -571,7 +571,11 @@ class WorkflowInvariants(unittest.TestCase):
         self.assertEqual(step["run"].strip(), "python research/health_check.py --marker "
                          + steps["Restore the health-check marker"][1]["with"]["path"]
                          + " --dagu-marker "
-                         + steps["Restore the Dagu-alert marker"][1]["with"]["path"])
+                         + steps["Restore the Dagu-alert marker"][1]["with"]["path"]
+                         + " --stale-marker "
+                         + steps["Restore the stale-open marker"][1]["with"]["path"])
+        self.assertEqual(steps["Save the stale-open marker"][1]["with"]["path"],
+                         steps["Restore the stale-open marker"][1]["with"]["path"])
         self.assertEqual(set(step["env"]), {"METACULUS_TOKEN", "GITHUB_TOKEN",
                                             "CALLMEBOT_APIKEY", "CALLMEBOT_PHONE_NUMBER"})
         self.assertIn("timeout-minutes", step)

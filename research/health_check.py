@@ -25,6 +25,14 @@ Three checks, and a WhatsApp only when one of them finds something:
             6 Jan 2027. 36 and not 24: FutureEval opens ~3.3 questions a
             day, but Metaculus did leave 2-4 Oct without one.
   dagu      (every cron-triggered run) Dagu idle for more than 90 minutes.
+  stale     (every run, with --stale-marker) questions of the same three
+            tournaments open for more than 90 minutes, opened in the last
+            48 h, still without a forecast of the bot's. The daily audit only
+            sees a miss once the question has closed; this one sees a question
+            the bot discovers but keeps failing on (46800 failed every run on
+            2026-11-30) while it can still be forecast. One WhatsApp per
+            question: the marker keeps the ids already alerted and those
+            already seen forecast, so each is read in detail once.
 
 The daily pair runs when --marker holds an earlier day than today (UTC), or
 with --daily; the workflow keeps the marker in the Actions cache as
@@ -283,6 +291,106 @@ def daily(client: MetaculusReadClient, now: datetime, send: Callable[[str], bool
     return sent
 
 
+############################## STALE OPEN ##############################
+
+#: How long a prize question may stay open without a forecast of the bot's:
+#: Dagu dispatches every 30 minutes, so 90 is three runs that should have
+#: forecast it.
+STALE_MINUTES = 90
+#: Only questions opened this recently: a Market Pulse question open for
+#: weeks was forecast long ago, or alerted already.
+STALE_LOOKBACK = timedelta(hours=48)
+#: Open posts listed per tournament; MiniBench opens ~60 at a round's start.
+STALE_PAGES = 3
+#: /posts/<id>/ reads per run; the rest wait for the next run.
+MAX_STALE_DETAILS = 25
+#: Ids the marker keeps of each kind, newest last.
+STALE_KEEP = 500
+
+
+def _opened(question: dict[str, Any], post: dict[str, Any]) -> datetime | None:
+    return (_parse(question.get("open_time")) or _parse(post.get("open_time"))
+            or _parse(post.get("published_at")))
+
+
+def stale_open(client: MetaculusReadClient, now: datetime, seen: dict[str, list[int]],
+               log: Callable[[str], None]
+               ) -> tuple[list[tuple[str, int]], list[int], dict[str, list[int]]]:
+    """([(tournament label, post id)], their question ids, ``seen`` updated)
+    for questions open for STALE_MINUTES or more, opened within
+    STALE_LOOKBACK, that the bot has not forecast and ``seen`` has not
+    alerted. ``seen`` holds question ids under "ok" (seen forecast, never
+    read again) and "alerted"; the new stale ids are NOT added to "alerted"
+    here: the caller adds them once the WhatsApp went out, so a failed send
+    is retried by the next run."""
+    import tournaments
+
+    ok = list(seen.get("ok") or [])
+    alerted = list(seen.get("alerted") or [])
+    known = set(ok) | set(alerted)
+    candidates: list[tuple[str, int, int]] = []
+    for project, label in ((tournaments.FUTUREEVAL, "FutureEval"), (tournaments.MINIBENCH, "MiniBench"),
+                           (tournaments.MARKET_PULSE, "Market Pulse")):
+        params = {"tournaments": project.id, "statuses": ["open"], "order_by": "-published_at"}
+        try:
+            for post in client.iter_posts(params, max_pages=STALE_PAGES):
+                for question in _questions(post):
+                    qid, pid = question.get("id"), post.get("id")
+                    if not isinstance(qid, int) or not isinstance(pid, int) or qid in known:
+                        continue
+                    if (question.get("status") or post.get("status")) != "open":
+                        continue
+                    opened = _opened(question, post)
+                    if opened is None or not now - STALE_LOOKBACK <= opened <= now - timedelta(minutes=STALE_MINUTES):
+                        continue
+                    if forecast_state(question) is True:
+                        ok.append(qid)
+                        continue
+                    candidates.append((label, pid, qid))
+        except Exception as exc:  # noqa: BLE001 - one tournament must not stop the rest
+            log(f"health_check_failed part=stale tournament={project.id} reason={_reason(exc)}")
+    stale: list[tuple[str, int]] = []
+    new_ids: list[int] = []
+    details: dict[int, dict[Any, Any] | None] = {}
+    unchecked = 0
+    for label, pid, qid in candidates:
+        if pid not in details:
+            if len(details) >= MAX_STALE_DETAILS:
+                unchecked += 1
+                continue
+            try:
+                detail = client.get_json(f"/posts/{pid}/")
+            except MetaculusReadError:
+                detail = None
+            found = _questions(detail) if isinstance(detail, dict) else []
+            details[pid] = {q.get("id"): q for q in found} if found else None
+        by_id = details[pid]
+        if by_id is None:
+            unchecked += 1
+            continue
+        question = by_id.get(qid) or (next(iter(by_id.values())) if len(by_id) == 1 else None)
+        state = forecast_state(question or {})
+        if state is True:
+            ok.append(qid)
+        elif state is False:
+            new_ids.append(qid)
+            if (label, pid) not in stale:
+                stale.append((label, pid))
+        else:
+            unchecked += 1
+    log(f"stale_open candidates={len(candidates)} stale={len(stale)} unchecked={unchecked} "
+        f"ids=[{','.join(str(pid) for _label, pid in stale)}]")
+    return stale, new_ids, {"ok": ok[-STALE_KEEP:], "alerted": alerted[-STALE_KEEP:]}
+
+
+def stale_message(stale: list[tuple[str, int]]) -> str:
+    lines = [f"• {label}: post {pid}" for label, pid in stale[:MAX_IDS]]
+    if len(stale) > MAX_IDS:
+        lines.append(f"• … y {len(stale) - MAX_IDS} más")
+    return "\n".join([f"⚠️ METACULUS BOT · abiertas hace más de {STALE_MINUTES} min y aún sin pronóstico:",
+                      *lines, "¿Falla el bot en ellas? Mira el log de la última ejecución."])
+
+
 ############################## DAGU ##############################
 
 
@@ -480,6 +588,7 @@ def run(argv: list[str] | None = None, *, now: datetime | None = None,
     ap.add_argument("--marker", help="file holding the last UTC day the daily checks ran")
     ap.add_argument("--daily", action="store_true", help="run the daily checks whatever the marker says")
     ap.add_argument("--dagu-marker", help="file holding the id of the dispatch whose silence was reported")
+    ap.add_argument("--stale-marker", help="JSON file of question ids already alerted or seen forecast")
     args = ap.parse_args(argv)
     environ = os.environ if environ is None else environ
     now = now or datetime.now(timezone.utc)
@@ -502,6 +611,31 @@ def run(argv: list[str] | None = None, *, now: datetime | None = None,
             _write(args.marker, f"{today} {stamp}", environ, f"daily_key=health-{today}", log)
     else:
         log("health_check daily=skipped reason=already_ran_today")
+
+    if args.stale_marker:
+        token = environ.get("METACULUS_TOKEN", "")
+        if client is None and not token.strip():
+            log("stale_open skipped reason=no_metaculus_token")
+        else:
+            try:
+                before = _read(args.stale_marker)
+                try:
+                    seen = json.loads(before) if before else {}
+                except ValueError:
+                    seen = {}
+                stale, new_ids, seen = stale_open(
+                    client or MetaculusReadClient(token, timeout=30, max_retries=3),
+                    now, seen if isinstance(seen, dict) else {}, log)
+                if stale:
+                    sent = send(stale_message(stale))
+                    log(f"stale_alert sent={int(sent)}")
+                    if sent:
+                        seen["alerted"] = (seen["alerted"] + new_ids)[-STALE_KEEP:]
+                text = json.dumps(seen, separators=(",", ":"))
+                if text != before:
+                    _write(args.stale_marker, text, environ, f"stale_key=stale-open-{environ.get('GITHUB_RUN_ID', 'local')}", log)
+            except Exception as exc:  # noqa: BLE001
+                log(f"health_check_failed part=stale reason={_reason(exc)}")
 
     if environ.get("GITHUB_EVENT_NAME") == "schedule":
         try:

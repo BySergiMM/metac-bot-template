@@ -581,6 +581,135 @@ class DaguRetryTests(unittest.TestCase):
         self.assertFalse(os.path.exists(self.dagu_marker))
 
 
+def open_question(qid, opened, mine=None):
+    q = question(qid, status="open", closes=NOW + timedelta(hours=2), mine=mine)
+    q["open_time"] = ts(opened)
+    return q
+
+
+class StaleOpenTests(unittest.TestCase):
+    """Questions open for more than 90 minutes and still without a forecast
+    of the bot's: 46800 failed on every run of 2026-11-30 and nothing said so
+    until it would have closed."""
+
+    OLD = NOW - timedelta(minutes=120)
+
+    def check(self, client, seen=None):
+        logs = []
+        stale, new_ids, seen = hc.stale_open(client, NOW, seen or {}, logs.append)
+        return stale, new_ids, seen, logs
+
+    def test_a_question_open_two_hours_without_a_forecast_is_stale(self):
+        client = FakeClient({33121: [post(900300, open_question(300, self.OLD))]},
+                            {900300: post(900300, open_question(300, self.OLD, mine=False))})
+        stale, new_ids, seen, logs = self.check(client)
+        self.assertEqual(stale, [("FutureEval", 900300)])
+        self.assertEqual(new_ids, [300])
+        self.assertEqual(seen["alerted"], [])  # added by the caller once sent
+        self.assertEqual(logs, ["stale_open candidates=1 stale=1 unchecked=0 ids=[900300]"])
+
+    def test_forecast_too_young_or_too_old_questions_are_not_stale(self):
+        listing = [
+            post(900301, open_question(301, self.OLD)),                              # forecast (detail)
+            post(900302, open_question(302, NOW - timedelta(minutes=60))),           # too young
+            post(900303, open_question(303, NOW - timedelta(hours=60))),             # before the lookback
+            post(900304, open_question(304, self.OLD, mine=True)),                   # listing shows it
+        ]
+        client = FakeClient({"minibench": listing},
+                            {900301: post(900301, open_question(301, self.OLD, mine=True))})
+        stale, new_ids, seen, _logs = self.check(client)
+        self.assertEqual((stale, new_ids), ([], []))
+        self.assertEqual(sorted(seen["ok"]), [301, 304])
+        self.assertEqual(client.detail_calls, ["/posts/900301/"])
+
+    def test_a_question_seen_forecast_or_alerted_is_not_read_again(self):
+        client = FakeClient({"market-pulse-26q4": [post(900305, open_question(305, self.OLD)),
+                                                   post(900306, open_question(306, self.OLD))]})
+        stale, _new, seen, _logs = self.check(client, {"ok": [305], "alerted": [306]})
+        self.assertEqual(stale, [])
+        self.assertEqual(client.detail_calls, [])
+        self.assertEqual(seen, {"ok": [305], "alerted": [306]})
+
+    def test_a_group_counts_per_subquestion_and_alerts_its_post_once(self):
+        listing = [post(900307, open_question(307, self.OLD), open_question(308, self.OLD))]
+        detail = post(900307, open_question(307, self.OLD, mine=False), open_question(308, self.OLD, mine=False))
+        stale, new_ids, _seen, _logs = self.check(FakeClient({33121: listing}, {900307: detail}))
+        self.assertEqual(stale, [("FutureEval", 900307)])
+        self.assertEqual(new_ids, [307, 308])
+
+    def test_unreadable_detail_is_unchecked_and_one_failed_listing_does_not_stop_the_rest(self):
+        client = FakeClient({"minibench": [post(900309, open_question(309, self.OLD))]},
+                            fail_listing={33121}, fail_detail={900309})
+        stale, _new, _seen, logs = self.check(client)
+        self.assertEqual(stale, [])
+        self.assertIn("health_check_failed part=stale tournament=33121 reason=MetaculusReadError status=503", logs)
+        self.assertEqual(logs[-1], "stale_open candidates=1 stale=0 unchecked=1 ids=[]")
+
+    def test_detail_reads_are_bounded(self):
+        listing = [post(900400 + i, open_question(400 + i, self.OLD)) for i in range(hc.MAX_STALE_DETAILS + 3)]
+        details = {900400 + i: post(900400 + i, open_question(400 + i, self.OLD, mine=False))
+                   for i in range(hc.MAX_STALE_DETAILS + 3)}
+        client = FakeClient({33121: listing}, details)
+        stale, _new, _seen, logs = self.check(client)
+        self.assertEqual(len(client.detail_calls), hc.MAX_STALE_DETAILS)
+        self.assertEqual(len(stale), hc.MAX_STALE_DETAILS)
+        self.assertIn("unchecked=3", logs[-1])
+
+    def test_the_message_and_log_carry_no_forecast_or_community_value(self):
+        client = FakeClient({33121: [post(900310, open_question(310, self.OLD))]},
+                            {900310: post(900310, open_question(310, self.OLD, mine=False))})
+        stale, _new, _seen, logs = self.check(client)
+        text = hc.stale_message(stale) + "\n".join(logs)
+        self.assertIn("post 900310", text)
+        for value in SECRET_VALUES:
+            self.assertNotIn(value, text)
+
+
+class StaleRunTests(unittest.TestCase):
+    OLD = NOW - timedelta(minutes=120)
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.marker = os.path.join(self.dir.name, "stale_open.json")
+        self.output = os.path.join(self.dir.name, "output")
+
+    def go(self, ok=True):
+        client = FakeClient({33121: [post(900320, open_question(320, self.OLD))]},
+                            {900320: post(900320, open_question(320, self.OLD, mine=False))})
+        logs, sent = [], []
+        hc.run(["--stale-marker", self.marker], now=NOW, client=client,
+               send=lambda text: sent.append(text) or ok, log=logs.append,
+               environ={"METACULUS_TOKEN": "x", "GITHUB_OUTPUT": self.output, "GITHUB_RUN_ID": "77"})
+        return logs, sent
+
+    def test_one_whatsapp_per_question_across_runs(self):
+        _logs, sent = self.go()
+        self.assertEqual(len(sent), 1)
+        self.assertIn("FutureEval: post 900320", sent[0])
+        with open(self.marker) as handle:
+            self.assertEqual(json.load(handle), {"ok": [], "alerted": [320]})
+        with open(self.output) as handle:
+            self.assertIn("stale_key=stale-open-77", handle.read())
+        _logs, sent = self.go()
+        self.assertEqual(sent, [])
+
+    def test_a_failed_send_is_retried_by_the_next_run(self):
+        _logs, sent = self.go(ok=False)
+        self.assertEqual(len(sent), 1)
+        if os.path.exists(self.marker):
+            with open(self.marker) as handle:
+                self.assertEqual(json.load(handle)["alerted"], [])
+        _logs, sent = self.go()
+        self.assertEqual(len(sent), 1)
+
+    def test_without_the_flag_nothing_is_listed(self):
+        client = FakeClient({})
+        hc.run([], now=NOW, client=client, send=lambda text: True, log=lambda line: None,
+               environ={"METACULUS_TOKEN": "x"})
+        self.assertEqual(client.params, [])
+
+
 class ReadOnlyTests(unittest.TestCase):
     def test_the_module_only_reads(self):
         """Metaculus through the GET-only client, GitHub through one GET."""
