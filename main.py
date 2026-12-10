@@ -731,6 +731,9 @@ class SummerTemplateBot2026(ForecastBot):
                 num_validation_samples=self._structure_output_validation_samples,
             )
             probability = binary_prediction.prediction_in_decimal
+            if forecast_guards.invented_neutral([probability], reasoning):
+                logger.warning("parse_rejected qtype=binary reason=invented_neutral url=%s", question.page_url)
+                raise ValueError("the parser returned 50% but the forecaster never wrote it")
         # 3%/97%, not the SDK's 1%/99%: see forecast_guards for the peer-score
         # arithmetic behind the cap.
         decimal_pred = forecast_guards.clip_binary(probability)
@@ -755,6 +758,28 @@ class SummerTemplateBot2026(ForecastBot):
         logger.info("binary_parse source=%s url=%s",
                     "llm" if probability is None else "verbatim", question.page_url)
         return probability
+
+    @staticmethod
+    def _verbatim_options(
+        reasoning: str, question: MultipleChoiceQuestion
+    ) -> PredictedOptionList | None:
+        """The forecaster's own "Option: NN%" lines, when every option has
+        one plain number; see forecast_guards.read_options. Logs the source
+        only, never a value: the repo is public. Floored and aligned by the
+        caller, as the parser's output is."""
+        try:
+            values = forecast_guards.read_options(reasoning, list(question.options))
+        except Exception as exc:  # noqa: BLE001 - the parser is the old path
+            logger.warning("mc_parse_verbatim_failed reason=%s", type(exc).__name__)
+            values = None
+        logger.info("mc_parse source=%s url=%s",
+                    "llm" if values is None else "verbatim", question.page_url)
+        if values is None:
+            return None
+        return PredictedOptionList(predicted_options=[
+            PredictedOption(option_name=name, probability=p)
+            for name, p in zip(question.options, values)
+        ])
 
     ##################################### MULTIPLE CHOICE QUESTIONS #####################################
 
@@ -823,13 +848,20 @@ class SummerTemplateBot2026(ForecastBot):
         log_forecast_content(
             logger, f"Reasoning for URL {question.page_url}", reasoning
         )
-        predicted_option_list: PredictedOptionList = await structure_output(
-            text_to_structure=reasoning,
-            output_type=PredictedOptionList,
-            model=self.get_llm("parser", "llm"),
-            num_validation_samples=self._structure_output_validation_samples,
-            additional_instructions=parsing_instructions,
-        )
+        predicted_option_list = self._verbatim_options(reasoning, question)
+        if predicted_option_list is None:
+            predicted_option_list = await structure_output(
+                text_to_structure=reasoning,
+                output_type=PredictedOptionList,
+                model=self.get_llm("parser", "llm"),
+                num_validation_samples=self._structure_output_validation_samples,
+                additional_instructions=parsing_instructions,
+            )
+            if forecast_guards.invented_neutral(
+                    [o.probability for o in predicted_option_list.predicted_options], reasoning):
+                logger.warning("parse_rejected qtype=multiple_choice reason=invented_neutral url=%s",
+                               question.page_url)
+                raise ValueError("the parser returned equal options the forecaster never wrote")
 
         # A floor on every option before the per-option mean the SDK takes
         # across the five predictions, so no single call can leave an option

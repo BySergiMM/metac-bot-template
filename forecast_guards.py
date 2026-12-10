@@ -168,6 +168,89 @@ def align_option_names(names: list[str], options: list[str]) -> list[str]:
     raise ValueError("option names do not match the question's")
 
 
+_OPTION_VALUE = re.compile(r"^[ \t*_]*([0-9]+(?:\.[0-9]+)?)[ \t]*(%?)[ \t*_\r]*$")
+_OPTION_PREFIX = re.compile(r"^[ \t*_>#-]*(?:\d+[.)][ \t]+)?")
+
+
+def read_options(text: str, options: list[str]) -> list[float] | None:
+    """The forecaster's own "Option: NN%" lines, in ``options``' order, as
+    probabilities summing to 1, or None so the caller falls back to the
+    parser.
+
+    The multiple-choice twin of read_probability. Every multiple-choice
+    forecast went through the LLM parser, the step that broke 46800 on
+    2026-11-30 (option letters for names); binaries and numerics read their
+    own lines verbatim since October (0 binary fallbacks in 615 runs to
+    2026-12-10). A line is a name, a colon and one plain number, "%"
+    optional; the name is matched as align_option_names does (exact, case
+    and spacing, or the prompt's letters A, B, ...), on the text before the
+    LAST colon, so names with colons ("12:01 a.m.") still match. The last
+    line for each option wins. None unless every option has a line and the
+    values read either as percentages summing to 90-110 or as fractions
+    summing to 0.9-1.1; the sum is then normalised to exactly 1."""
+    found: dict[int, float] = {}
+    by_key = {_option_key(o): i for i, o in enumerate(options)}
+    if len(by_key) != len(options):
+        return None
+    letters: dict[int, float] = {}
+    for line in text.splitlines():
+        name, colon, value = line.rpartition(":")
+        if not colon:
+            continue
+        match = _OPTION_VALUE.match(value)
+        if match is None:
+            continue
+        key = _option_key(_OPTION_PREFIX.sub("", name).strip(" \t*_\"'"))
+        number = float(match.group(1))
+        if key in by_key:
+            found[by_key[key]] = number
+            continue
+        letter = _LETTER.match(key)
+        if letter:
+            index = ord(letter.group(1)) - ord("a")
+            if 0 <= index < len(options):
+                letters[index] = number
+    if len(found) != len(options):
+        # Letters only when no name matched at all: a mix is ambiguous.
+        if found or len(letters) != len(options):
+            return None
+        found = letters
+    values = [found[i] for i in range(len(options))]
+    if any(v < 0 for v in values):
+        return None
+    total = sum(values)
+    if 90 <= total <= 110:
+        pass
+    elif 0.9 <= total <= 1.1 and all(v <= 1 for v in values):
+        pass
+    else:
+        return None
+    return [v / total for v in values]
+
+
+def invented_neutral(probabilities: list[float], text: str) -> bool:
+    """Whether a parsed forecast is the neutral one (50% on a binary, the
+    same value on every option) although the end of the text never states
+    that number. The LLM parser fills a gap with the neutral answer when the
+    forecaster wrote none (a cut-off, a refusal, a missing final line), and
+    a 50% posted for a forecaster who wrote 85% costs far more than the
+    sample: callers raise, so that sample is dropped (sample_failed) and the
+    others still count. Only for the parser's output; the verbatim readers
+    already read the stated number."""
+    if not probabilities:
+        return False
+    values = probabilities if len(probabilities) > 1 else [probabilities[0], 1 - probabilities[0]]
+    if max(values) - min(values) > 1e-6:
+        return False
+    tail = text[-2000:]
+    percents = {f"{100 * values[0]:.1f}".rstrip("0").rstrip("."), str(round(100 * values[0]))}
+    for stated in percents:
+        if re.search(rf"(?<![0-9.]){re.escape(stated)}(?:\.[0-9]+)?[ \t]*%", tail):
+            return False
+    fraction = f"{values[0]:.2f}".rstrip("0").rstrip(".")
+    return re.search(rf"(?<![0-9.]){re.escape(fraction)}(?![0-9])", tail) is None
+
+
 def read_percentiles(text: str) -> list[tuple[float, float]] | None:
     """The six "Percentile N: value" lines, read verbatim, as (0.1, value)...
 

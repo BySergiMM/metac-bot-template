@@ -248,9 +248,14 @@ class WiringTests(unittest.TestCase):
     def test_multiple_choice_is_floored(self):
         self.assertIn("forecast_guards.floor_options(", self.src)
 
+    def test_multiple_choice_reads_its_own_lines_before_the_parser(self):
+        self.assertIn("forecast_guards.read_options(", self.src)
+        self.assertLess(self.src.index("self._verbatim_options(reasoning, question)"),
+                        self.src.index("output_type=PredictedOptionList"))
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_a_neutral_parse_the_forecaster_never_wrote_is_rejected(self):
+        self.assertEqual(self.src.count("forecast_guards.invented_neutral("), 2)
+
 
 
 class PercentileReaderTests(unittest.TestCase):
@@ -362,3 +367,70 @@ class AlignOptionNamesTests(unittest.TestCase):
     def test_a_single_letter_option_is_a_name_not_an_index(self):
         opts = ["B", "A", "C"]
         self.assertEqual(fg.align_option_names(["A", "B", "C"], opts), ["A", "B", "C"])
+
+
+class OptionReaderTests(unittest.TestCase):
+    """read_options: the multiple-choice twin of read_probability, so the
+    LLM parser (which broke 46800 on 2026-11-30) is only the fallback.
+    Option names and numbers here are synthetic."""
+
+    OPTIONS = ["Both chambers", "The House only", "Neither",
+               "December 11 — lapse begins at 12:01 a.m. ET"]
+
+    def test_names_in_any_order_with_markdown_and_colons_inside_names(self):
+        text = ("The base rate is 40%.\n"
+                "Neither: 45\n**The House only**: 30%\n- Both chambers: 20%\n"
+                "December 11 — lapse begins at 12:01 a.m. ET: 5%")
+        self.assertEqual(fg.read_options(text, self.OPTIONS), [0.2, 0.3, 0.45, 0.05])
+
+    def test_the_prompts_letters_when_no_name_is_used(self):
+        text = "Option_A: 50%\nOption_B: 30%\nOption_C: 10%\nOption_D: 10%"
+        self.assertEqual(fg.read_options(text, self.OPTIONS), [0.5, 0.3, 0.1, 0.1])
+
+    def test_the_last_line_for_each_option_wins(self):
+        text = ("Both chambers: 70%\nThe House only: 10%\nNeither: 10%\n"
+                "December 11 — lapse begins at 12:01 a.m. ET: 10%\nOn reflection:\n"
+                "Both chambers: 40%\nThe House only: 40%\nNeither: 10%\n"
+                "December 11 — lapse begins at 12:01 a.m. ET: 10%")
+        self.assertEqual(fg.read_options(text, self.OPTIONS), [0.4, 0.4, 0.1, 0.1])
+
+    def test_fractions_and_sums_off_by_rounding_are_normalised(self):
+        values = fg.read_options("Both chambers: 0.2\nThe House only: 0.3\nNeither: 0.45\n"
+                                 "December 11 — lapse begins at 12:01 a.m. ET: 0.06", self.OPTIONS)
+        self.assertAlmostEqual(sum(values), 1.0)
+        self.assertAlmostEqual(values[2], 0.45 / 1.01)
+
+    def test_anything_doubtful_goes_to_the_parser(self):
+        for text in (
+            "Both chambers: 20%\nThe House only: 30%\nNeither: 45%",           # one missing
+            "Both chambers: 20%\nOption_B: 30%\nNeither: 45%\nOption_D: 5%",   # names and letters mixed
+            "Both chambers: 20-30%\nThe House only: 30%\nNeither: 45%\n"
+            "December 11 — lapse begins at 12:01 a.m. ET: 5%",                 # a range
+            "Both chambers: 60%\nThe House only: 60%\nNeither: 45%\n"
+            "December 11 — lapse begins at 12:01 a.m. ET: 5%",                 # sums to 170
+            "",
+        ):
+            self.assertIsNone(fg.read_options(text, self.OPTIONS), text)
+
+    def test_an_option_named_like_a_letter_or_a_number_matches_by_name(self):
+        self.assertEqual(fg.read_options("A: 10%\nB: 90%", ["B", "A"]), [0.9, 0.1])
+        self.assertEqual(fg.read_options("0: 25%\n1: 50%\n2 or more: 25%", ["0", "1", "2 or more"]),
+                         [0.25, 0.5, 0.25])
+
+
+class InventedNeutralTests(unittest.TestCase):
+    def test_a_neutral_parse_the_text_never_states_is_flagged(self):
+        self.assertTrue(fg.invented_neutral([0.5], "The evidence favours yes. Probability: 85%"))
+        self.assertTrue(fg.invented_neutral([0.25] * 4, "The answer was cut off before the"))
+        self.assertTrue(fg.invented_neutral([0.5], "Revenue grew 150% last year."))
+
+    def test_a_stated_neutral_or_a_non_neutral_parse_passes(self):
+        self.assertFalse(fg.invented_neutral([0.5], "Probability: 50%"))
+        self.assertFalse(fg.invented_neutral([0.5], "My estimate is 0.5"))
+        self.assertFalse(fg.invented_neutral([1 / 3] * 3, "A: 33%\nB: 33%\nC: 34%"))
+        self.assertFalse(fg.invented_neutral([0.4, 0.6], "nothing stated"))
+        self.assertFalse(fg.invented_neutral([], "nothing"))
+
+
+if __name__ == "__main__":
+    unittest.main()
