@@ -635,6 +635,73 @@ def boost_room(model: str, cap: float) -> bool:
         _warn_once("boost", exc)
         return False
 
+############################## AGENT PILOT ##############################
+# One of each FutureEval question's forecasts by Opus with web search and
+# fetch (backtest/agent_llm.py; owner-approved 2026-12-11). On unless
+# AGENT_FORECASTER says off; capped at AGENT_FORECASTER_MAX_USD a budget
+# cycle, and off whenever the boost would be for budget reasons: over budget,
+# a pace that ends the cycle over it, or no ledger history to count against.
+
+AGENT = "agent"
+AGENT_TOURNAMENTS = ("futureeval", "test")
+AGENT_MAX_USD = 15.0
+_AGENT_OFF_WORDS = ("off", "0", "false", "no")
+
+
+def _agent_cap() -> float:
+    cap = _float_env("AGENT_FORECASTER_MAX_USD", AGENT_MAX_USD)
+    return cap if math.isfinite(cap) else AGENT_MAX_USD
+
+
+def agent_spent(lines: Iterable[dict], since: datetime | None = None) -> float:
+    """Every dollar the ledger holds under the agent's phase since ``since``."""
+    return sum(l.get("usd", 0.0) for l in calls(lines)
+               if l.get("phase") == AGENT and (since is None or _when(l) >= since))
+
+
+def agent_forecaster(now: datetime | None = None, tournament: str | None = None) -> float | None:
+    """The agent's dollar cap for this cycle when it may forecast in
+    ``tournament`` (default: the one set_tournament named), else None. None
+    on any error: off is the forecast as it was."""
+    try:
+        if os.environ.get("AGENT_FORECASTER", "").strip().lower() in _AGENT_OFF_WORDS:
+            _boost_off("agent_disabled")
+            return None
+        tournament = tournament if tournament is not None else _tournament
+        if tournament not in AGENT_TOURNAMENTS:
+            return None
+        now = now or datetime.now(timezone.utc)
+        if over_budget(now):
+            _boost_off("agent_over_budget")
+            return None
+        lines = load()
+        if tournament != "test" and history_start(lines) is None:
+            _boost_off("agent_no_history")
+            return None
+        pace = projection(month_spend(lines, now), now, counted_since(lines, now))
+        if pace is not None and pace >= budget_usd(now):
+            _boost_off("agent_pace")
+            return None
+        cap = _agent_cap()
+        if agent_spent(lines, month_start(now)) >= cap:
+            _boost_off("agent_cap")
+            return None
+        return cap
+    except Exception as exc:  # noqa: BLE001
+        _warn_once("agent", exc)
+        return None
+
+
+def agent_room(cap: float) -> bool:
+    """Whether the agent may take one more call (checked before each, as
+    boost_room is). False on any error."""
+    try:
+        return agent_spent(load(), month_start(datetime.now(timezone.utc))) < cap
+    except Exception as exc:  # noqa: BLE001
+        _warn_once("agent", exc)
+        return False
+
+
 #: Where the forecasters should be Opus while there is budget.
 OPUS_TOURNAMENTS = ("futureeval", "market_pulse", "minibench")
 

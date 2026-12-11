@@ -164,6 +164,30 @@ def apply_forecaster_boost(bot, tournament: str) -> bool:
     return True
 
 
+def apply_agent_forecaster(bot, tournament: str) -> bool:
+    """Make the first of each question's forecasts in ``tournament`` the
+    agent's (backtest/agent_llm.py) while spend.agent_forecaster allows it;
+    leave the bot untouched when it does not. forecast_with_opus and
+    forecast_with_haiku turn it off again for the next tournament."""
+    cap = spend.agent_forecaster(tournament=tournament)
+    if cap is None:
+        return False
+    from backtest import agent_llm
+
+    taken = []
+
+    def gate() -> bool:
+        if len(taken) >= agent_llm.PER_RUN or not spend.agent_room(cap):
+            return False
+        taken.append(1)
+        return True
+
+    bot.agent_forecaster = agent_llm.AgentLlm(gate=gate)
+    bot.agent_seen = set()
+    logger.info("agent_forecaster on cap=%.2f", cap)
+    return True
+
+
 class SummerTemplateBot2026(ForecastBot):
     """
     This is the template bot for Summer 2026 Metaculus AI Tournament.
@@ -327,7 +351,23 @@ class SummerTemplateBot2026(ForecastBot):
     #: None means the pinned forecaster.
     forecaster_override = None
 
+    #: The agent pilot (apply_agent_forecaster): an AgentLlm that takes the
+    #: first of each question's forecasts, or None. ``agent_seen`` holds the
+    #: prompts it has already taken.
+    agent_forecaster = None
+    agent_seen: "set | None" = None
+
     def get_llm(self, purpose="default", guarantee_type=None):
+        llm = self._forecaster_llm(purpose, guarantee_type)
+        if purpose == "default" and guarantee_type == "llm" and self.agent_forecaster is not None:
+            from backtest import agent_llm
+
+            if self.agent_seen is None:
+                self.agent_seen = set()
+            return agent_llm.AgentRouter(self.agent_forecaster, llm, self.agent_seen)
+        return llm
+
+    def _forecaster_llm(self, purpose="default", guarantee_type=None):
         if purpose == "default" and self.forecaster_override is not None:
             if guarantee_type == "string_name":
                 return self.forecaster_override.model
@@ -1502,12 +1542,14 @@ if __name__ == "__main__":
         # Over budget, the prize tournaments fall back to Sonnet, not Haiku,
         # with the count of the tight plan.
         template_bot.cheap_forecast = False
+        template_bot.agent_forecaster = None
         template_bot.forecaster_override = budget_forecaster() if opus_forecasts == 0 else None
         forecasts = wide_forecasts if wide else opus_forecasts
         template_bot.predictions_per_research_report = forecasts or spend.PRIZE_FORECASTS_TIGHT
 
     def forecast_with_haiku() -> None:
         template_bot.cheap_forecast = True
+        template_bot.agent_forecaster = None
         template_bot.forecaster_override = None
         template_bot.predictions_per_research_report = spend.PRIZE_FORECASTS
 
@@ -1523,6 +1565,9 @@ if __name__ == "__main__":
         # Fable while FORECASTER_BOOST_* say so (spend.forecaster_boost);
         # MiniBench's forecast_with_opus below puts the chain back.
         apply_forecaster_boost(template_bot, "futureeval")
+        # One of each question's forecasts by Opus with web search and fetch
+        # (backtest/agent_llm.py), within its own cap.
+        apply_agent_forecaster(template_bot, "futureeval")
         seasonal_tournament_reports = asyncio.run(
             template_bot.forecast_on_tournament(
                 tournaments.FUTUREEVAL.id, return_exceptions=True
@@ -1615,6 +1660,7 @@ if __name__ == "__main__":
         # Test Bot's forecaster=fable input: measure the boost before
         # production turns it on.
         apply_forecaster_boost(template_bot, "test")
+        apply_agent_forecaster(template_bot, "test")
         forecast_reports = asyncio.run(
             template_bot.forecast_on_tournament(
                 "bot-testing-area", return_exceptions=True
