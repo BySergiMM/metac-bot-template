@@ -49,8 +49,11 @@ MODEL = "anthropic/claude-opus-5-5"
 EFFORT = "high"
 #: The answer comes after the searches, in the same response; thinking counts.
 MAX_TOKENS = 32000
-SEARCHES = 6
-FETCHES = 3
+#: The first Test Bot run (2026-12-11) mostly searched once and stopped:
+#: SYSTEM now asks for four separate checks and follow-ups, and these leave
+#: room for them.
+SEARCHES = 10
+FETCHES = 5
 #: Per fetched page. A resolution-source page is usually under this; a long
 #: report is cut rather than billed whole.
 FETCH_TOKENS = 8000
@@ -66,12 +69,21 @@ PER_RUN = 6
 
 SYSTEM = (
     "You are a professional forecaster with web search and web fetch. The research "
-    "in the prompt was gathered by an assistant and can be stale, incomplete or "
-    "wrong. Before forecasting, use the tools to check the few facts your forecast "
-    "hinges on against primary, dated sources (the resolution source first, and its "
-    "latest published value), and to look for anything that happened after the "
-    "research was written. Stop searching once those facts are settled. Then answer "
-    "the prompt exactly as it asks, ending with its final answer lines in its format."
+    "in the prompt was gathered by a cheaper assistant and can be stale, incomplete or "
+    "wrong: do your own research before forecasting, with a separate search for each "
+    "of these:\n"
+    "1. The resolution source: its latest published value or status, fetched from the "
+    "source itself when it is online.\n"
+    "2. News from the last two weeks on the question's subject, and anything scheduled "
+    "between now and the resolution date.\n"
+    "3. The base rate: how often comparable events happened, or how the quantity moved "
+    "over comparable windows in past years.\n"
+    "4. The case for the outcome you currently find less likely: who or what could "
+    "still produce it, and whether anything is already in motion.\n"
+    "Then follow up on whatever would move your forecast, and keep searching until "
+    "further searches stop changing it. Prefer primary, dated sources and note the "
+    "date of each fact you rely on. Then answer the prompt exactly as it asks, ending "
+    "with its final answer lines in its format."
 )
 
 

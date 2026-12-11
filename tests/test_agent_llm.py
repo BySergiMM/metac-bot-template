@@ -114,7 +114,12 @@ class AgentLlmTests(LedgerCase):
         self.assertEqual(kinds["web_search"]["max_uses"], agent_llm.SEARCHES)
         self.assertEqual(kinds["web_fetch"]["type"], "web_fetch_20260209")
         self.assertEqual(kinds["web_fetch"]["max_content_tokens"], agent_llm.FETCH_TOKENS)
-        self.assertIn("check the few facts your forecast hinges on", request["system"])
+        for check in ("The resolution source", "News from the last two weeks",
+                      "The base rate", "The case for the outcome you currently find less likely",
+                      "keep searching until"):
+            self.assertIn(check, request["system"])
+        self.assertNotIn("Stop searching once", request["system"])
+        self.assertGreaterEqual(agent_llm.SEARCHES, 8)
         self.assertEqual(request["messages"], [{"role": "user", "content": "the prompt"}])
 
     def test_its_spend_is_recorded_under_the_agent_phase(self):
