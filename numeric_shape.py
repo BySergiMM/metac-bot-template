@@ -90,6 +90,20 @@ after dropping a forecast whose median sits more than ``OUTLIER_IQRS`` pooled
 IQRs from the median of the medians -- a unit or label error -- as long as at
 least ``MIN_KEPT`` remain.
 
+Smooth CDF between the declared percentiles (2026-12-11): the SDK joins the
+declared points with straight lines, so each forecaster's density is a
+staircase that jumps at every percentile. :func:`smooth` adds points between
+consecutive declared percentiles on a monotone cubic (PCHIP, Fritsch-Carlson)
+through them, in the question's own locations; the SDK's straight lines between
+those points then follow the curve. It passes through every declared point,
+so the forecaster's percentiles are unchanged; it never adds mass past the
+declared extremes (the tails above keep their own shape), and a gap that
+reaches past a bound stays a straight line. edisonymy-bot
+(Market Pulse 7th, 2026-12-10 leaders research) measured PCHIP against linear
+interpolation on its own resolved numerics: +2.8 peer points a question,
+90% interval +0.3 to +5.3. A smoothed set the SDK rejects (a density over
+its cap) is built again without it.
+
 The SDK objects are duck-typed (``percentile``/``value``, ``get_cdf()``,
 ``from_question``) and the module imports nothing from forecasting_tools, so
 it loads without the SDK. Any failure here degrades to the SDK's own
@@ -406,7 +420,7 @@ def _rescue_out_of_range(values: list[float], question: Any,
 
 
 def shape(percentiles: Sequence[Any], question: Any,
-          wide_past_bound: bool = False) -> tuple[list[Any], bool]:
+          wide_past_bound: bool = False, smoothed: bool = True) -> tuple[list[Any], bool]:
     """The percentiles to build one forecaster's distribution from, and
     whether an out-of-range set was moved into the range (see the module
     docstring). The tails are fitted to the values as declared, before any
@@ -431,6 +445,8 @@ def shape(percentiles: Sequence[Any], question: Any,
     # to: a point that would now sit among the declared ones is left out.
     lower = [(lvl, v) for lvl, v in lower if v < values[0]]
     upper = [(lvl, v) for lvl, v in upper if v > values[-1]]
+    if smoothed:
+        out = [make(percentile=lvl, value=v) for lvl, v in smooth(levels, values, scale)]
     if lower and _ordered(lower + [(levels[0], values[0])]):
         out = [make(percentile=lvl, value=v) for lvl, v in lower] + out
     if upper and _ordered([(levels[-1], values[-1])] + upper):
@@ -450,9 +466,15 @@ def build(distribution: Any, percentiles: Sequence[Any], question: Any,
     """
     url = getattr(question, "page_url", None)
     try:
-        shaped, moved = shape(percentiles, question, wide_past_bound)
-        prediction = distribution.from_question(shaped, question)
-        prediction.get_cdf()  # validate now, not at publication
+        try:
+            shaped, moved = shape(percentiles, question, wide_past_bound)
+            prediction = distribution.from_question(shaped, question)
+            prediction.get_cdf()  # validate now, not at publication
+        except Exception as exc:  # noqa: BLE001 - the same set, straight lines
+            logger.info("numeric_smooth_failed reason=%s url=%s", type(exc).__name__, url)
+            shaped, moved = shape(percentiles, question, wide_past_bound, smoothed=False)
+            prediction = distribution.from_question(shaped, question)
+            prediction.get_cdf()
     except Exception as exc:  # noqa: BLE001 - the unshaped set is the old behaviour
         prediction = distribution.from_question(list(percentiles), question)
         logger.warning("numeric_shape_failed reason=%s url=%s", type(exc).__name__, url)
@@ -460,6 +482,78 @@ def build(distribution: Any, percentiles: Sequence[Any], question: Any,
     if moved:
         logger.info("numeric_clamped=1 url=%s", url)
     return prediction
+
+
+# ------------------------------------------------------------------ smooth
+
+#: Points added inside each gap between consecutive declared percentiles.
+SMOOTH_POINTS = 3
+
+
+def _pchip_slopes(xs: Sequence[float], ys: Sequence[float]) -> list[float]:
+    """Fritsch-Carlson slopes (scipy's PchipInterpolator) for strictly
+    increasing ``xs`` and ``ys``: monotone, and no overshoot."""
+    n = len(xs)
+    h = [xs[i + 1] - xs[i] for i in range(n - 1)]
+    d = [(ys[i + 1] - ys[i]) / h[i] for i in range(n - 1)]
+    if n == 2:
+        return [d[0], d[0]]
+    m = [0.0] * n
+    for k in range(1, n - 1):
+        w1, w2 = 2 * h[k] + h[k - 1], h[k] + 2 * h[k - 1]
+        m[k] = (w1 + w2) / (w1 / d[k - 1] + w2 / d[k])
+
+    def end(h0: float, h1: float, d0: float, d1: float) -> float:
+        slope = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1)
+        if slope <= 0:
+            return 0.0
+        return min(slope, 3 * d0)
+
+    m[0] = end(h[0], h[1], d[0], d[1])
+    m[-1] = end(h[-1], h[-2], d[-1], d[-2])
+    return m
+
+
+def _hermite(x0: float, x1: float, y0: float, y1: float, m0: float, m1: float,
+             x: float) -> float:
+    h = x1 - x0
+    t = (x - x0) / h
+    t2, t3 = t * t, t * t * t
+    return ((2 * t3 - 3 * t2 + 1) * y0 + (t3 - 2 * t2 + t) * h * m0
+            + (-2 * t3 + 3 * t2) * y1 + (t3 - t2) * h * m1)
+
+
+def smooth(levels: Sequence[float], values: Sequence[float],
+           scale: _Scale) -> list[Point]:
+    """(level, value) of the declared points plus SMOOTH_POINTS more inside
+    each gap, on the PCHIP through them in location space. The declared
+    points exactly as given when they are not strictly increasing or a value
+    has no location."""
+    points = list(zip(levels, values))
+    try:
+        locs = [scale.loc(v) for v in values]
+    except (ValueError, ZeroDivisionError):
+        return points
+    if len(points) < 2 or not (_ordered(points) and all(b > a for a, b in zip(locs, locs[1:]))):
+        return points
+    slopes = _pchip_slopes(locs, list(levels))
+    out: list[Point] = [points[0]]
+    for i in range(len(points) - 1):
+        x0, x1, y0, y1 = locs[i], locs[i + 1], levels[i], levels[i + 1]
+        # A gap reaching past a bound stays straight: what the SDK leaves
+        # past the bound is read off that line, and Market Pulse GAAP EPS and
+        # date questions must keep at least that much there.
+        inside = 0.0 <= x0 and x1 <= 1.0
+        for j in range(1, SMOOTH_POINTS + 1 if inside else 1):
+            x = x0 + (x1 - x0) * j / (SMOOTH_POINTS + 1)
+            level = _hermite(x0, x1, y0, y1, slopes[i], slopes[i + 1], x)
+            value = _value(scale, x)
+            if (value is None or level - out[-1][0] < MIN_STEP or y1 - level < MIN_STEP
+                    or not out[-1][1] < value < values[i + 1]):
+                continue
+            out.append((level, value))
+        out.append(points[i + 1])
+    return out
 
 
 # --------------------------------------------------------------- aggregate

@@ -697,14 +697,14 @@ class SummerTemplateBot2026(ForecastBot):
             (a0) Before using the research: a reference class of similar past situations and how often they ended each way (the base rate), stated as a number.
             (a) The time left until the outcome to the question is known.
             (a1) If the question asks whether something happens by a deadline, a longer version first: the probability of the same event over a window twice as long as the one asked. Then get the asked window from it (it cannot be more likely in less time; for a steady hazard, a window half as long has about half the chance of the event when it is unlikely). Otherwise write "n/a".
-            (b) The status quo outcome if nothing changed.
+            (b) The status quo outcome if nothing changed, then the trajectory: what is already in motion (a scheduled vote or release, a running count, a process with deadlines) and where it lands if it simply continues at its current pace. Say whether the outcome is mechanical (settled by a schedule, a count or a published figure) or discretionary (settled by a person or body choosing).
             (c) A brief description of a scenario that results in a No outcome.
             (d) A brief description of a scenario that results in a Yes outcome.
             (e) Pre-mortem: assume your forecast turns out badly wrong. What is the most likely reason? Adjust if that reason is more plausible than you first allowed.
             (f) Four checks, one line each: does your reasoning cover the smallest event the criteria would count as Yes, not only the dramatic version? Did the conditions behind your base rate change since the cases it comes from? Where an actor's stated intention matters, what is their record of following through and what do their incentives favour? Does your number say what your analysis says, rather than retreating towards 50% or the prior?
             Then move from the base rate in (a0) only as far as the specific evidence justifies.
 
-            You write your rationale remembering that good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time.
+            You write your rationale remembering that the status quo is a starting point, not a thumb on the scale: when a mechanical process is already under way, extrapolate it rather than assume nothing changes; when the outcome is discretionary, weigh the actor's record. Before going below 5% or above 95%, name the specific fact that blocks the other outcome. When the evidence clearly favours one side, let the number say so: underconfidence costs points just as overconfidence does.
             {self._get_conditional_disclaimer_if_necessary(question)}
 
             The last thing you write is your final answer as: "Probability: ZZ%", 0-100
@@ -811,14 +811,15 @@ class SummerTemplateBot2026(ForecastBot):
 
             If the research ends with a "Live data" section, those numbers were fetched just now and outrank older figures in the research; prediction markets listed there count only if they ask the same question. A Metaculus community forecast on this very question, when shown, is one input to weigh after forming your own view from the evidence, never an answer to copy.
             Before answering you write:
-            (a0) Before using the research: a reference class of similar past situations and how often they ended each way (the base rate), stated as a number.
+            (a0) Before using the research: a reference class of similar past situations and, for each option by its exact name, how often comparable cases ended there (the base rate), as numbers.
             (a) The time left until the outcome to the question is known.
-            (b) The status quo outcome if nothing changed.
+            (b) The status quo outcome if nothing changed, then the trajectory: what is already in motion and which option it lands on if it simply continues at its current pace.
             (c) A description of an scenario that results in an unexpected outcome.
             (d) Pre-mortem: assume the option you favour does not happen. Which option most likely wins instead, and why? Keep real probability on it.
+            (e) Use only the option names exactly as listed. A candidate the research names that is not among the options counts towards the listed option that covers it (such as "Other"), never as an option of its own.
 
             {self._get_conditional_disclaimer_if_necessary(question)}
-            You write your rationale remembering that (1) good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time, and (2) good forecasters leave some moderate probability on most options to account for unexpected outcomes.
+            You write your rationale remembering that the status quo is a starting point, not a thumb on the scale, and that spreading probability evenly is not caution: give each option probability in proportion to the concrete path it has to winning, put most of it on the option the evidence favours when the evidence is clear, and give options without a credible path little. A catch-all option ("Other", "none of the above") takes the residual for outcomes no one can name yet.
             If one option describes nothing happening (for example "none", "not filed", "no announcement", "other"), say which one it is and give it substantial probability unless the research gives a dated source showing the change is already under way.
 
             The last thing you write is your final probabilities for the N options in this order {question.options} as:
@@ -907,6 +908,17 @@ class SummerTemplateBot2026(ForecastBot):
         "the time left, widen it for specific risks you can name, and do not pad it for "
         "vague unknown unknowns; tails beyond your 10th and 90th percentiles are added "
         "for you."
+    )
+
+    #: Counts of scheduled or routine events vary far less than the model
+    #: assumes: nostreambot measured a variance/mean of 0.098 on Falcon 9
+    #: launches (2026-12-10 leaders research), and our own losses on rate
+    #: questions (46467, 46469) came from ranges set like a price's.
+    _COUNT_RULE = (
+        "If the quantity is a count of scheduled or routine events (launches, releases, "
+        "filings, meetings, published records), it varies much less than a random count: "
+        "build it from the schedule and the pace so far, and keep the range about as "
+        "narrow as that pace allows."
     )
 
     #: Market Pulse EPS questions resolve on diluted EPS "in conformity with US
@@ -999,7 +1011,7 @@ class SummerTemplateBot2026(ForecastBot):
 
             If the research ends with a "Live data" section, those numbers were fetched just now and outrank older figures in the research; prediction markets listed there count only if they ask the same question. A Metaculus community forecast on this very question, when shown, is one input to weigh after forming your own view from the evidence, never an answer to copy.
             Before answering you write:
-            (a0) Before using the research: the current value of the quantity (prefer a "Live data" figure) and how much it has typically moved over a period as long as the time left.
+            (a0) Before using the research: the current value of the quantity (prefer a "Live data" figure) and how much it has typically moved over a period as long as the time left. If it has a seasonal pattern, how it changed over the same calendar window in each of the last few years.
             (a) The time left until the outcome to the question is known.
             (b) The outcome if nothing changed.
             (c) The outcome if the current trend continued.
@@ -1009,6 +1021,7 @@ class SummerTemplateBot2026(ForecastBot):
             (g) Pre-mortem: assume the outcome lands outside your 10-90 range. Which side is likelier, and is that tail wide enough? Then the other way: is your 10-90 range wider than the movement in (a0) supports? Say why, or narrow it.
 
             {self._get_conditional_disclaimer_if_necessary(question)}
+            {self._COUNT_RULE}
             {gaap_note}{width_line}
 
             The last thing you write is your final answer as:

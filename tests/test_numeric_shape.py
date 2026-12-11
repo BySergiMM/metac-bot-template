@@ -243,8 +243,14 @@ class TailTests(RealSdkTestCase):
     def test_other_declared_levels_are_left_alone(self):
         levels = (0.05, 0.25, 0.5, 0.75, 0.95)
         out, moved = ns.shape(percentiles([80, 93, 100, 107, 120], levels), numeric(0, 300))
-        self.assertEqual([p.percentile for p in out], list(levels))
+        # No tails; only the smoothing's points between the declared ones.
+        got = [p.percentile for p in out]
+        self.assertEqual((got[0], got[-1]), (levels[0], levels[-1]))
+        self.assertTrue(set(levels) <= set(got))
         self.assertFalse(moved)
+        out, _ = ns.shape(percentiles([80, 93, 100, 107, 120], levels), numeric(0, 300),
+                          smoothed=False)
+        self.assertEqual([p.percentile for p in out], list(levels))
 
     def test_the_density_past_p90_is_no_longer_a_cliff(self):
         """Mean density in the p80-p90 width just past p90, against inside
@@ -500,6 +506,90 @@ class OutOfRangeTests(RealSdkTestCase):
         meta = [2.8, 3.2, 3.6, 4.0, 4.4, 4.7]
         self.assertFalse(ns._looks_like_unit_error(meta, ns._Scale(meta_question)))
         self.assertTrue(ns.shape(percentiles(meta), meta_question)[1])
+
+
+class SmoothTests(RealSdkTestCase):
+    """PCHIP between the declared percentiles (2026-12-11)."""
+
+    VALUES = [80.0, 90.0, 97.0, 103.0, 112.0, 125.0]
+
+    def test_every_declared_percentile_is_kept_exactly(self):
+        q = numeric(0, 300)
+        out, _ = ns.shape(percentiles(self.VALUES), q)
+        declared = {(p.percentile, p.value) for p in percentiles(self.VALUES)}
+        self.assertTrue(declared <= {(p.percentile, p.value) for p in out})
+        prediction = ns.build(NumericDistribution, percentiles(self.VALUES), q)
+        for level, value in zip(LEVELS, self.VALUES):
+            self.assertAlmostEqual(cdf_at(prediction, value), level, delta=0.01)
+
+    def test_points_are_added_inside_each_gap_and_stay_monotone(self):
+        q = numeric(0, 300)
+        points = ns.smooth(list(LEVELS), self.VALUES, ns._Scale(q))
+        self.assertEqual(len(points), len(LEVELS) + ns.SMOOTH_POINTS * (len(LEVELS) - 1))
+        for a, b in zip(points, points[1:]):
+            self.assertGreater(b[0], a[0])
+            self.assertGreater(b[1], a[1])
+
+    def test_a_gap_past_a_bound_stays_straight(self):
+        q = numeric(85.0, 300.0)
+        points = ns.smooth(list(LEVELS), self.VALUES, ns._Scale(q))
+        self.assertEqual(points[:2], [(LEVELS[0], self.VALUES[0]), (LEVELS[1], self.VALUES[1])])
+
+    def test_unordered_values_come_back_as_given(self):
+        values = [80.0, 90.0, 90.0, 103.0, 112.0, 125.0]
+        q = numeric(0, 300)
+        self.assertEqual(ns.smooth(list(LEVELS), values, ns._Scale(q)), list(zip(LEVELS, values)))
+
+    def test_the_sdk_accepts_every_synthetic_set_and_a_log_scale(self):
+        for sets in synthetic_sets():
+            for vals in sets:
+                q = numeric(min(vals) - 50, max(vals) + 50)
+                prediction = ns.build(NumericDistribution, percentiles(vals), q)
+                self.assertGreater(len(prediction.declared_percentiles), len(LEVELS))
+        q = numeric(1.0, 10000.0, zero_point=0.0)
+        prediction = ns.build(NumericDistribution, percentiles([20, 40, 90, 160, 400, 900]), q)
+        self.assertGreater(len(prediction.declared_percentiles), len(LEVELS))
+
+    def test_a_set_the_sdk_rejects_once_smoothed_is_built_straight(self):
+        q = numeric(0, 300)
+        real = NumericDistribution.from_question
+        calls = []
+
+        def picky(declared, question):
+            calls.append(len(declared))
+            if len(calls) == 1:
+                raise ValueError("too tall")
+            return real(declared, question)
+
+        with mock.patch.object(NumericDistribution, "from_question", side_effect=picky):
+            prediction = ns.build(NumericDistribution, percentiles(self.VALUES), q)
+        self.assertGreater(calls[0], calls[1])
+        self.assertTrue(set(self.VALUES) <= {p.value for p in prediction.declared_percentiles})
+
+    def test_the_smooth_curve_scores_better_on_a_skewed_belief(self):
+        """Outcomes drawn from the very distribution the six percentiles
+        describe: the curve's log score beats straight lines on average."""
+        from statistics import NormalDist
+
+        rnd = random.Random(20261211)
+        gain = []
+        for _ in range(40):
+            mu, sd, skew = rnd.uniform(0, 100), rnd.uniform(3, 30), rnd.uniform(0.6, 1.6)
+            q = numeric(mu - 5 * sd, mu + 5 * sd)
+
+            def quant(p):
+                z = NormalDist().inv_cdf(p)
+                return mu + sd * z * (skew if z > 0 else 1.0)
+
+            pts = percentiles([quant(level) for level in LEVELS])
+            shaped, _ = ns.shape(pts, q, smoothed=False)
+            straight = NumericDistribution.from_question(shaped, q)
+            curve = ns.build(NumericDistribution, pts, q)
+            for _ in range(30):
+                x = quant(rnd.uniform(0.12, 0.88))
+                gain.append(math.log(cdf_at(curve, x + 0.5) - cdf_at(curve, x - 0.5))
+                            - math.log(cdf_at(straight, x + 0.5) - cdf_at(straight, x - 0.5)))
+        self.assertGreater(sum(gain) / len(gain), 0.0)
 
 
 class MeanOfCdfsTests(RealSdkTestCase):
