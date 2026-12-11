@@ -183,14 +183,24 @@ class NumericPromptTests(unittest.TestCase):
                 self.assertIn(WIDE, text, slugs)
 
     def test_other_prompts_have_the_width_line_where_the_template_had_it(self):
-        """A FutureEval prompt: the two-way pre-mortem, then the width line
-        straight after the conditional disclaimer, no blank line where the
-        note would go."""
+        """A FutureEval prompt: the two-way pre-mortem, then the count rule
+        and the width line straight after the conditional disclaimer, no
+        blank line where the note would go."""
         text = self.prompt(numeric([FUTUREEVAL]))
+        count = BOTMOD.SummerTemplateBot2026._COUNT_RULE
         self.assertIn(
-            "Say why, or narrow it.\n\n\n" + WIDE + "\n\nThe last thing you write", text
+            "Say why, or narrow it.\n\n\n" + count + "\n" + WIDE + "\n\nThe last thing you write",
+            text,
         )
         self.assertNotIn(OLD_WIDE, text)
+
+    def test_every_numeric_prompt_has_the_count_rule_and_the_seasonal_anchor(self):
+        # 2026-12-11, leaders research: counts of scheduled events are
+        # underdispersed, and the same calendar window anchors a seasonal series.
+        for slugs in ([FUTUREEVAL], [MINIBENCH], [MARKET_PULSE]):
+            text = self.prompt(numeric(slugs))
+            self.assertIn(BOTMOD.SummerTemplateBot2026._COUNT_RULE, text, slugs)
+            self.assertIn("the same calendar window in each of the last few years", text, slugs)
 
     def test_market_pulse_questions_that_are_not_gaap_eps_keep_the_old_prompt(self):
         for criteria in (REVENUE_CRITERIA, ADJUSTED_EPS_CRITERIA, "", None):
@@ -329,6 +339,41 @@ class AlreadyDeterminedWordingTests(unittest.TestCase):
         self.assertIn("over a window twice as long as the one asked", prompt)
         self.assertLess(prompt.index("(a) The time left"), prompt.index("(a1) If the question asks"))
         self.assertLess(prompt.index("(a1) If the question asks"), prompt.index("(b) The status quo"))
+
+
+class LeadersPromptTests(unittest.TestCase):
+    """2026-12-11: the template's status-quo and "moderate probability on most
+    options" lines replaced. edisonymy's preregistered A/B found cautionary
+    lines flatten forecasts towards 50%; our own resolved binaries were
+    underconfident above 65% and lost most on status-quo Noes that resolved
+    Yes."""
+
+    def binary_prompt(self):
+        bot = make_bot()
+        llm = FakeLlm("Probability: 50%")
+        bot.llm = llm
+        run(bot._run_forecast_on_binary(binary(), "research"))
+        return llm.prompts[0]
+
+    def test_the_binary_prompt_checks_the_trajectory_not_the_status_quo_weight(self):
+        prompt = self.binary_prompt()
+        self.assertNotIn("extra weight on the status quo", prompt)
+        for words in ("then the trajectory", "mechanical", "discretionary",
+                      "not a thumb on the scale", "name the specific fact that blocks",
+                      "underconfidence costs points"):
+            self.assertIn(words, prompt)
+        self.assertLess(prompt.index("(b) The status quo"), prompt.index("(c) A brief description"))
+
+    def test_the_multiple_choice_prompt_commits_and_keeps_to_the_listed_names(self):
+        with open(os.path.join(ROOT, "main.py"), encoding="utf-8") as handle:
+            src = handle.read()
+        start = src.index("async def _run_forecast_on_multiple_choice")
+        body = src[start:src.index("async def _multiple_choice_prompt_to_forecast", start)]
+        self.assertNotIn("moderate probability on most options", body)
+        self.assertNotIn("extra weight on the status quo", body)
+        for words in ("for each option by its exact name", "spreading probability evenly is not caution",
+                      "Use only the option names exactly as listed", "takes the residual"):
+            self.assertIn(words, body)
 
 
 if __name__ == "__main__":
