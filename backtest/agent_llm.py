@@ -182,9 +182,13 @@ class AgentRouter(GeneralLlm):
         try:
             text = await self.agent.invoke(prompt, system_prompt)
         except Exception as exc:  # noqa: BLE001 - the usual forecaster answers instead
-            logger.warning("agent_forecast_failed reason=%s", type(exc).__name__)
+            logger.warning("agent_forecast_failed reason=%s post=%s", type(exc).__name__,
+                           spend.current_post())
             return await self.base.invoke(prompt, system_prompt)
-        logger.info("agent_forecast ok=1")
+        # The post id (public, no forecast in it) is what lets a later review
+        # split resolved questions into those with and without the agent's
+        # sample (scheduled for 2027-01-02).
+        logger.info("agent_forecast ok=1 post=%s", spend.current_post())
         return text
 
 
