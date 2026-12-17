@@ -121,6 +121,11 @@ def set_tournament(label: str | None) -> None:
     _tournament = label
 
 
+def current_post() -> int | None:
+    """The post id spend.question set for the call in progress, or None."""
+    return _question.get()
+
+
 @contextmanager
 def question(q: Any):
     token = _question.set(getattr(q, "id_of_post", None))

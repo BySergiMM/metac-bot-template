@@ -197,6 +197,17 @@ class RouterTests(unittest.TestCase):
             self.assertEqual(asyncio.run(self.router(agent, base, set()).invoke("q")), "base")
         self.assertEqual(base.prompts, ["q"])
 
+    def test_the_log_names_the_post(self):
+        agent, base = FakeLlm("agent"), FakeLlm("base")
+
+        async def one():
+            with spend.question(Q(id_of_post=46950)):
+                return await self.router(agent, base, set()).invoke("q")
+
+        with self.assertLogs(agent_llm.logger, level="INFO") as logs:
+            self.assertEqual(asyncio.run(one()), "agent")
+        self.assertIn("agent_forecast ok=1 post=46950", "\n".join(logs.output))
+
 
 class CapTests(LedgerCase):
     def setUp(self):
