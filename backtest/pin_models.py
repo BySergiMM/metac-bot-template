@@ -347,15 +347,16 @@ ASKNEWS_ENV_VARS = ("ASKNEWS_API_KEY", "ASKNEWS_CLIENT_ID", "ASKNEWS_SECRET")
 def _asknews_credential_present(environ) -> bool:
     """Would AskNewsSearcher() authenticate from this environment?
 
-    Mirrors its constructor: an API key, or the OAuth pair, and not both --
-    it refuses the combination. Half a pair, or both styles at once, keeps
-    the gate shut rather than leading every question with a backend that is
-    certain to raise. test_asknews_research pins this against the real
-    constructor for every combination of the three variables.
+    Mirrors its constructor: an API key or the OAuth pair. Up to
+    forecasting-tools 0.2.x it refused both at once; from 0.3.x it takes
+    both and prefers OAuth. Half a pair alone keeps the gate shut rather than
+    leading every question with a backend that is certain to raise.
+    test_asknews_research pins this against the real constructor for every
+    combination of the three variables.
     """
     has_api_key = bool(environ.get("ASKNEWS_API_KEY"))
     has_oauth = bool(environ.get("ASKNEWS_CLIENT_ID") and environ.get("ASKNEWS_SECRET"))
-    return has_api_key != has_oauth
+    return has_api_key or has_oauth
 
 
 ACTIVE_ASKNEWS = _asknews_credential_present(os.environ)

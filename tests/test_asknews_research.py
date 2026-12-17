@@ -68,10 +68,11 @@ class GatingTests(unittest.TestCase):
         pm = load(ASKNEWS_API_KEY="", ASKNEWS_CLIENT_ID="", ASKNEWS_SECRET="")
         self.assertFalse(pm.ACTIVE_ASKNEWS)
 
-    def test_both_credential_styles_at_once_is_off(self):
-        """AskNewsSearcher refuses the combination outright."""
+    def test_both_credential_styles_at_once_is_on(self):
+        """From forecasting-tools 0.3.x AskNewsSearcher takes both and
+        prefers OAuth (0.2.x refused the combination)."""
         pm = load(ASKNEWS_API_KEY="k", ASKNEWS_CLIENT_ID="id", ASKNEWS_SECRET="s")
-        self.assertFalse(pm.ACTIVE_ASKNEWS)
+        self.assertTrue(pm.ACTIVE_ASKNEWS)
 
     def test_the_predicate_matches_the_searcher_it_gates(self):
         """Same answer as the REAL AskNewsSearcher constructor, for every
