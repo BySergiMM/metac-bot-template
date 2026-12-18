@@ -35,6 +35,7 @@ the repo is public and the question is open.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Callable
 
@@ -53,7 +54,10 @@ MAX_TOKENS = 32000
 #: SYSTEM now asks for four separate checks and follow-ups, and these leave
 #: room for them.
 SEARCHES = 10
-FETCHES = 5
+#: Eight since 2026-12-18: the raw figures (a data file, an API answer, the
+#: Wayback index and a past copy of the page) take more fetches than reading
+#: one page did.
+FETCHES = 8
 #: Per fetched page. A resolution-source page is usually under this; a long
 #: report is cut rather than billed whole.
 FETCH_TOKENS = 8000
@@ -66,6 +70,19 @@ TIMEOUT = 360
 #: Questions per run the agent takes, for the same reason: a batch of new
 #: FutureEval questions would otherwise add minutes to each of them.
 PER_RUN = 6
+#: Python in Anthropic's sandbox, to compute from the figures fetched. Free
+#: beside the web tools (the docs: code execution is free when used with web
+#: search or web fetch); the sandbox itself has no internet, so the data comes
+#: in through web_fetch, which code can call (the _20260209 web tools list
+#: code execution among their callers).
+CODE_EXECUTION = "code_execution_20260521"
+#: Past copies of a resolution page are what the leaders rebuilt series from
+#: (takeoff.watch and future-perfect-hindsight, 2026-12-18). web_fetch only
+#: opens URLs already in the conversation, so the prompt gets the Wayback
+#: index link of the first few URLs it names.
+WAYBACK_URLS = 3
+WAYBACK_INDEX = ("https://web.archive.org/cdx/search/cdx?url={url}&output=json"
+                 "&fl=timestamp,original&filter=statuscode:200&collapse=timestamp:8&limit=-40")
 
 SYSTEM = (
     "You are a professional forecaster with web search and web fetch. The research "
@@ -82,9 +99,62 @@ SYSTEM = (
     "still produce it, and whether anything is already in motion.\n"
     "Then follow up on whatever would move your forecast, and keep searching until "
     "further searches stop changing it. Prefer primary, dated sources and note the "
-    "date of each fact you rely on. Then answer the prompt exactly as it asks, ending "
-    "with its final answer lines in its format."
+    "date of each fact you rely on.\n"
+    "When the question turns on a number or a dated record, get the raw figures: the "
+    "source's own data file, API or table, or past copies of its page through the "
+    "Wayback Machine index links at the end of the prompt (fetch one to list the "
+    "snapshots, then fetch the snapshots you need). Use code execution to compute from "
+    "them: the latest value, the change still needed, and how the quantity moved over "
+    "comparable windows in past years.\n"
+    "Before answering, write your model out: the key inputs with their values and "
+    "dates, how they combine into the forecast, and how far the forecast moves if each "
+    "input is off by a plausible amount. Give the status quo the weight the evidence "
+    "gives it, no more: if the event is already under way, scheduled or on a fixed "
+    "track, say so and forecast accordingly. On a multiple-choice question, put the "
+    "probability where the evidence points, the favoured option included.\n"
+    "Then answer the prompt exactly as it asks, ending with its final answer lines in "
+    "its format."
 )
+
+#: One per agent sample when the agent makes several of a question's forecasts
+#: (the final sprint): each starts from a different end, so their research
+#: does not share one blind spot (future-perfect-hindsight's seven analyses,
+#: Prolepsia's separate forecasters; 2026-12-18 study).
+ANGLES = (
+    "Start from the resolution source and its raw figures.",
+    "Start from the base rate: comparable events and past windows of the same quantity.",
+    "Start from the case against the outcome the research in the prompt favours.",
+)
+
+
+def wayback_links(prompt: str, limit: int = WAYBACK_URLS) -> list[str]:
+    """The Wayback index link of the first ``limit`` distinct web pages the
+    prompt names, Metaculus' own left out."""
+    from urllib.parse import quote
+
+    seen: list[str] = []
+    for url in re.findall(r"https?://[^\s)\]>\"'`]+", prompt):
+        url = url.rstrip(".,;:")
+        if "metaculus.com" in url or "web.archive.org" in url or url in seen:
+            continue
+        seen.append(url)
+        if len(seen) == limit:
+            break
+    return [WAYBACK_INDEX.format(url=quote(u, safe="")) for u in seen]
+
+
+def with_wayback(prompt: str) -> str:
+    links = wayback_links(prompt)
+    if not links:
+        return prompt
+    return prompt + "\n\nWayback Machine index of the pages above:\n" + "\n".join(
+        f"- {link}" for link in links)
+
+
+#: The result blocks of a code run: bash_code_execution_tool_result, or
+#: code_execution_tool_result when web fetch called it from code.
+CODE_RESULTS = ("bash_code_execution_tool_result", "code_execution_tool_result",
+                "text_editor_code_execution_tool_result")
 
 
 class AgentLlm(GeneralLlm):
@@ -105,15 +175,20 @@ class AgentLlm(GeneralLlm):
             {"type": self.engine.web_search, "name": "web_search", "max_uses": SEARCHES},
             {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": FETCHES,
              "max_content_tokens": FETCH_TOKENS},
+            {"type": CODE_EXECUTION, "name": "code_execution"},
         ]
 
-    async def invoke(self, prompt, system_prompt: str | None = None) -> str:
+    async def invoke(self, prompt, system_prompt: str | None = None,
+                     angle: int | None = None) -> str:
         import anthropic
 
         if self.gate is not None and not self.gate():
             raise RuntimeError("agent gate closed")
-        system = SYSTEM if not system_prompt else f"{SYSTEM}\n\n{system_prompt}"
-        messages = [{"role": "user", "content": str(prompt)}]
+        system = SYSTEM if angle is None else f"{SYSTEM}\n{ANGLES[angle % len(ANGLES)]}"
+        if system_prompt:
+            system = f"{system}\n\n{system_prompt}"
+        messages = [{"role": "user", "content": with_wayback(str(prompt))}]
+        container = None
         tally = claude_research.Tally(self.engine)
         content: list = []
         response = None
@@ -125,6 +200,9 @@ class AgentLlm(GeneralLlm):
                     for attempt in range(MAX_RESUMES + 1):
                         if attempt:
                             tally.resumes += 1
+                        # A resumed turn runs in the container the first one
+                        # opened, so files written before the pause are there.
+                        extra = {"container": container} if container else {}
                         response = await client.beta.messages.create(
                             model=self.api_model,
                             max_tokens=MAX_TOKENS,
@@ -135,7 +213,10 @@ class AgentLlm(GeneralLlm):
                             thinking={"type": "adaptive"},
                             output_config={"effort": self.effort},
                             cache_control=claude_research.CACHE,
+                            **extra,
                         )
+                        container = getattr(getattr(response, "container", None), "id",
+                                            None) or container
                         tally.add(response.usage)
                         content = [*content, *response.content]
                         if response.stop_reason != "pause_turn":
@@ -148,11 +229,12 @@ class AgentLlm(GeneralLlm):
                                  searches=tally.searches)
         stop = _word(getattr(response, "stop_reason", None))
         fetches = sum(1 for b in content if getattr(b, "type", None) == "web_fetch_tool_result")
-        logger.info("agent_llm model=%s effort=%s in=%d cache_read=%d out=%d searches=%d "
-                    "fetches=%d resumes=%d usd=%.4f stop=%s secs=%.1f",
-                    self.api_model, self.effort, tally.tokens_in, tally.cache_read, tally.out,
-                    tally.searches, fetches, tally.resumes, tally.usd, stop,
-                    time.monotonic() - started)
+        runs = sum(1 for b in content if getattr(b, "type", None) in CODE_RESULTS)
+        logger.info("agent_llm model=%s effort=%s angle=%s in=%d cache_read=%d out=%d "
+                    "searches=%d fetches=%d code=%d resumes=%d usd=%.4f stop=%s secs=%.1f",
+                    self.api_model, self.effort, "-" if angle is None else angle,
+                    tally.tokens_in, tally.cache_read, tally.out, tally.searches, fetches, runs,
+                    tally.resumes, tally.usd, stop, time.monotonic() - started)
         if stop == "refusal":
             raise RuntimeError("agent refused")
         text = claude_research._text(content)
@@ -162,25 +244,31 @@ class AgentLlm(GeneralLlm):
 
 
 class AgentRouter(GeneralLlm):
-    """The forecaster for one tournament: the first call with a given prompt
-    goes to ``agent`` (``base`` if the agent fails), every other call to
-    ``base``. A question's forecasts all send the same prompt, so exactly one
-    of them is the agent's. ``seen`` belongs to the bot, which builds a router
-    per get_llm call."""
+    """The forecaster for one tournament: the first ``samples`` calls with a
+    given prompt go to ``agent`` (``base`` if the agent fails), every other
+    call to ``base``. A question's forecasts all send the same prompt, so
+    exactly ``samples`` of them are the agent's, each from its own angle
+    (ANGLES). ``seen`` (prompt key -> calls so far) belongs to the bot, which
+    builds a router per get_llm call."""
 
-    def __init__(self, agent: GeneralLlm, base: GeneralLlm, seen: set) -> None:
-        self.agent, self.base, self.seen = agent, base, seen
+    def __init__(self, agent: GeneralLlm, base: GeneralLlm, seen: dict,
+                 samples: int = 1) -> None:
+        self.agent, self.base, self.seen, self.samples = agent, base, seen, samples
         super().__init__(model=base.model, temperature=base.litellm_kwargs.get("temperature"),
                          timeout=base.litellm_kwargs.get("timeout"),
                          allowed_tries=base.allowed_tries)
 
     async def invoke(self, prompt, system_prompt: str | None = None) -> str:
         key = hash((str(prompt), system_prompt))
-        if key in self.seen:
+        taken = self.seen.get(key, 0)
+        if taken >= self.samples:
             return await self.base.invoke(prompt, system_prompt)
-        self.seen.add(key)  # before any await: the forecasts start together
+        self.seen[key] = taken + 1  # before any await: the forecasts start together
         try:
-            text = await self.agent.invoke(prompt, system_prompt)
+            if self.samples > 1:
+                text = await self.agent.invoke(prompt, system_prompt, angle=taken)
+            else:
+                text = await self.agent.invoke(prompt, system_prompt)
         except Exception as exc:  # noqa: BLE001 - the usual forecaster answers instead
             logger.warning("agent_forecast_failed reason=%s post=%s", type(exc).__name__,
                            spend.current_post())

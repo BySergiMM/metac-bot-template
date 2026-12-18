@@ -468,11 +468,14 @@ def prize_forecasts(now: datetime | None = None, tournament: str | None = None) 
     spend reaches the budget, 0 once over_budget (Sonnet then, see main.py).
     Claude is the only key, so this is what keeps the month inside it. The
     full count on any error or without a day of data: over_budget still stops
-    it."""
+    it. During the final sprint (final_sprint) FutureEval keeps the full count
+    whatever the pace: the sprint spends ahead of it on purpose."""
     now = now or datetime.now(timezone.utc)
     wide = tournament in WIDE_TOURNAMENTS
     if over_budget(now):
         return 0
+    if tournament in SPRINT_TOURNAMENTS and final_sprint(now, tournament) is not None:
+        return WIDE_FORECASTS
     try:
         lines = load()
         pace = projection(month_spend(lines, now), now, counted_since(lines, now))
@@ -666,8 +669,10 @@ def agent_spent(lines: Iterable[dict], since: datetime | None = None) -> float:
 
 def agent_forecaster(now: datetime | None = None, tournament: str | None = None) -> float | None:
     """The agent's dollar cap for this cycle when it may forecast in
-    ``tournament`` (default: the one set_tournament named), else None. None
-    on any error: off is the forecast as it was."""
+    ``tournament`` (default: the one set_tournament named), else None. During
+    the final sprint the cap is SPRINT_AGENT_MAX_USD and the pace check is
+    skipped (final_sprint has its own cap). None on any error: off is the
+    forecast as it was."""
     try:
         if os.environ.get("AGENT_FORECASTER", "").strip().lower() in _AGENT_OFF_WORDS:
             _boost_off("agent_disabled")
@@ -679,6 +684,12 @@ def agent_forecaster(now: datetime | None = None, tournament: str | None = None)
         if over_budget(now):
             _boost_off("agent_over_budget")
             return None
+        if final_sprint(now, tournament) is not None:
+            cap = _sprint_agent_cap()
+            if agent_spent(load(), month_start(now)) >= cap:
+                _boost_off("agent_cap")
+                return None
+            return cap
         lines = load()
         if tournament != "test" and history_start(lines) is None:
             _boost_off("agent_no_history")
@@ -705,6 +716,90 @@ def agent_room(cap: float) -> bool:
     except Exception as exc:  # noqa: BLE001
         _warn_once("agent", exc)
         return False
+
+
+############################## FINAL SPRINT ##############################
+# FutureEval's last ten days on a fresh credit (owner, 2026-12-18: "mejorar lo
+# máximo posible los últimos días del torneo, cuando tengamos el crédito
+# fresco"). The tournament closes on 2027-01-06 and the credit renews on
+# 2026-12-27, so from that day until the close FutureEval spends ahead of the
+# cycle's pace, inside SPRINT_MAX_USD of its own:
+#   * five forecasts a question whatever the pace (prize_forecasts);
+#   * SPRINT_AGENT_SAMPLES of them by the agent, each researching on its own,
+#     with code execution, within SPRINT_AGENT_MAX_USD (agent_forecaster).
+# The 2026-12-18 study of the top ten (memory: top10-research-2026-12-18)
+# found them +11 a question ahead of us on shared questions, most of it where
+# the deciding figure was already published and they computed from it, and in
+# several independent research runs instead of samples of one rundown.
+# Everything else (MiniBench, the Cup, over_budget, the pace checks of the
+# other tournaments) is unchanged, so the rest of the cycle runs tight.
+# FINAL_SPRINT=off turns it off.
+
+SPRINT_FROM = datetime(2026, 12, 27, tzinfo=timezone.utc)
+#: The end of 2027-01-06, the day FutureEval closes.
+SPRINT_UNTIL = datetime(2027, 1, 7, tzinfo=timezone.utc)
+SPRINT_TOURNAMENTS = ("futureeval", "test")
+#: Every dollar the tournament spends in the sprint, all phases.
+SPRINT_MAX_USD = 40.0
+#: The agent's share of it (agent_forecaster's cap during the sprint).
+SPRINT_AGENT_MAX_USD = 30.0
+#: Of WIDE_FORECASTS: the agent's samples; the usual forecaster makes the rest.
+SPRINT_AGENT_SAMPLES = 3
+
+
+def _sprint_cap() -> float:
+    cap = _float_env("FINAL_SPRINT_MAX_USD", SPRINT_MAX_USD)
+    return cap if math.isfinite(cap) else SPRINT_MAX_USD
+
+
+def _sprint_agent_cap() -> float:
+    cap = _float_env("FINAL_SPRINT_AGENT_MAX_USD", SPRINT_AGENT_MAX_USD)
+    return cap if math.isfinite(cap) else SPRINT_AGENT_MAX_USD
+
+
+def sprint_spent(lines: Iterable[dict], tournament: str, since: datetime = SPRINT_FROM) -> float:
+    """Every dollar the ledger holds for ``tournament`` since ``since``."""
+    return sum(l.get("usd", 0.0) for l in calls(lines)
+               if l.get("tour") == tournament and _when(l) >= since)
+
+
+def final_sprint(now: datetime | None = None, tournament: str | None = None) -> float | None:
+    """The sprint's dollar cap while it runs for ``tournament`` (default: the
+    one set_tournament named), else None: outside SPRINT_FROM..SPRINT_UNTIL,
+    in any other tournament, with FINAL_SPRINT off, over budget, without a
+    ledger history outside Test Bot, and once the tournament's spend since
+    SPRINT_FROM reaches the cap. None on any error: off is the usual plan."""
+    try:
+        if os.environ.get("FINAL_SPRINT", "").strip().lower() in _AGENT_OFF_WORDS:
+            _boost_off("sprint_disabled")
+            return None
+        tournament = tournament if tournament is not None else _tournament
+        if tournament not in SPRINT_TOURNAMENTS:
+            return None
+        now = now or datetime.now(timezone.utc)
+        if not SPRINT_FROM <= now < SPRINT_UNTIL:
+            return None
+        if over_budget(now):
+            _boost_off("sprint_over_budget")
+            return None
+        lines = load()
+        if tournament != "test" and history_start(lines) is None:
+            _boost_off("sprint_no_history")
+            return None
+        cap = _sprint_cap()
+        if sprint_spent(lines, tournament) >= cap:
+            _boost_off("sprint_cap")
+            return None
+        return cap
+    except Exception as exc:  # noqa: BLE001
+        _warn_once("sprint", exc)
+        return None
+
+
+def agent_samples(now: datetime | None = None, tournament: str | None = None) -> int:
+    """How many of a question's forecasts the agent makes: SPRINT_AGENT_SAMPLES
+    during the final sprint, otherwise one."""
+    return SPRINT_AGENT_SAMPLES if final_sprint(now, tournament) is not None else 1
 
 
 #: Where the forecasters should be Opus while there is budget.
