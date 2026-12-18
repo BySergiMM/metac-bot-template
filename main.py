@@ -174,17 +174,21 @@ def apply_agent_forecaster(bot, tournament: str) -> bool:
         return False
     from backtest import agent_llm
 
+    # More than one of a question's forecasts during the final sprint
+    # (spend.final_sprint); the gate counts calls, so PER_RUN questions.
+    samples = spend.agent_samples(tournament=tournament)
     taken = []
 
     def gate() -> bool:
-        if len(taken) >= agent_llm.PER_RUN or not spend.agent_room(cap):
+        if len(taken) >= agent_llm.PER_RUN * samples or not spend.agent_room(cap):
             return False
         taken.append(1)
         return True
 
     bot.agent_forecaster = agent_llm.AgentLlm(gate=gate)
-    bot.agent_seen = set()
-    logger.info("agent_forecaster on cap=%.2f", cap)
+    bot.agent_seen = {}
+    bot.agent_samples = samples
+    logger.info("agent_forecaster on cap=%.2f samples=%d", cap, samples)
     return True
 
 
@@ -352,10 +356,11 @@ class SummerTemplateBot2026(ForecastBot):
     forecaster_override = None
 
     #: The agent pilot (apply_agent_forecaster): an AgentLlm that takes the
-    #: first of each question's forecasts, or None. ``agent_seen`` holds the
-    #: prompts it has already taken.
+    #: first ``agent_samples`` of each question's forecasts, or None.
+    #: ``agent_seen`` counts the calls it has taken per prompt.
     agent_forecaster = None
-    agent_seen: "set | None" = None
+    agent_seen: "dict | None" = None
+    agent_samples = 1
 
     def get_llm(self, purpose="default", guarantee_type=None):
         llm = self._forecaster_llm(purpose, guarantee_type)
@@ -363,8 +368,9 @@ class SummerTemplateBot2026(ForecastBot):
             from backtest import agent_llm
 
             if self.agent_seen is None:
-                self.agent_seen = set()
-            return agent_llm.AgentRouter(self.agent_forecaster, llm, self.agent_seen)
+                self.agent_seen = {}
+            return agent_llm.AgentRouter(self.agent_forecaster, llm, self.agent_seen,
+                                         samples=self.agent_samples)
         return llm
 
     def _forecaster_llm(self, purpose="default", guarantee_type=None):

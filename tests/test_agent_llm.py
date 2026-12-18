@@ -114,9 +114,12 @@ class AgentLlmTests(LedgerCase):
         self.assertEqual(kinds["web_search"]["max_uses"], agent_llm.SEARCHES)
         self.assertEqual(kinds["web_fetch"]["type"], "web_fetch_20260209")
         self.assertEqual(kinds["web_fetch"]["max_content_tokens"], agent_llm.FETCH_TOKENS)
+        self.assertEqual(kinds["code_execution"]["type"], agent_llm.CODE_EXECUTION)
+        self.assertNotIn("container", request)
         for check in ("The resolution source", "News from the last two weeks",
                       "The base rate", "The case for the outcome you currently find less likely",
-                      "keep searching until"):
+                      "keep searching until", "Wayback Machine", "code execution",
+                      "write your model out", "plausible amount", "favoured option"):
             self.assertIn(check, request["system"])
         self.assertNotIn("Stop searching once", request["system"])
         self.assertGreaterEqual(agent_llm.SEARCHES, 8)
@@ -140,6 +143,38 @@ class AgentLlmTests(LedgerCase):
         self.assertEqual(len(fake.requests), 2)
         self.assertEqual(fake.requests[1]["messages"][-1], {"role": "assistant", "content": first})
         self.assertTrue(out.endswith("Probability: 30%"))
+
+    def test_a_resumed_turn_keeps_its_code_container(self):
+        first = Q(content=[text("Computing.")], stop_reason="pause_turn", usage=usage(),
+                  container=Q(id="cntr_1"))
+        fake = FakeAnthropic([first, reply([text("Probability: 30%")])])
+        self.invoke(fake)
+        self.assertNotIn("container", fake.requests[0])
+        self.assertEqual(fake.requests[1]["container"], "cntr_1")
+
+    def test_the_prompt_gets_wayback_links_for_its_first_pages(self):
+        prompt = ("Resolves per https://example.gov/data/series.csv and "
+                  "https://www.metaculus.com/questions/1/ and https://news.example.com/a, "
+                  "https://example.gov/data/series.csv again, https://b.example.org/x "
+                  "and https://c.example.org/y.")
+        links = agent_llm.wayback_links(prompt)
+        self.assertEqual(len(links), agent_llm.WAYBACK_URLS)
+        self.assertIn("url=https%3A%2F%2Fexample.gov%2Fdata%2Fseries.csv&", links[0])
+        self.assertIn("news.example.com", links[1])
+        self.assertTrue(all("metaculus" not in l and "c.example.org" not in l for l in links))
+        fake = FakeAnthropic([reply([text("Probability: 30%")])])
+        self.invoke(fake, prompt=prompt)
+        sent = fake.requests[0]["messages"][0]["content"]
+        self.assertTrue(sent.startswith(prompt))
+        self.assertIn(links[0], sent)
+        self.assertEqual(agent_llm.with_wayback("no links here"), "no links here")
+
+    def test_an_angle_is_added_to_the_system_prompt(self):
+        fake = FakeAnthropic([reply([text("Probability: 30%")])])
+        llm = agent_llm.AgentLlm()
+        with mock.patch("anthropic.AsyncAnthropic", fake):
+            asyncio.run(llm.invoke("p", angle=1))
+        self.assertTrue(fake.requests[0]["system"].endswith(agent_llm.ANGLES[1]))
 
     def test_a_refusal_or_no_text_raises(self):
         for blocks, stop in (([text("no")], "refusal"), ([], "end_turn")):
@@ -165,10 +200,11 @@ class AgentLlmTests(LedgerCase):
 
 class FakeLlm:
     def __init__(self, answer, fail=False):
-        self.answer, self.fail, self.prompts = answer, fail, []
+        self.answer, self.fail, self.prompts, self.angles = answer, fail, [], []
 
-    async def invoke(self, prompt, system_prompt=None):
+    async def invoke(self, prompt, system_prompt=None, **kwargs):
         self.prompts.append(prompt)
+        self.angles.append(kwargs.get("angle"))
         await asyncio.sleep(0)
         if self.fail:
             raise RuntimeError("down")
@@ -176,13 +212,13 @@ class FakeLlm:
 
 
 class RouterTests(unittest.TestCase):
-    def router(self, agent, base, seen):
+    def router(self, agent, base, seen, samples=1):
         with mock.patch.object(agent_llm.GeneralLlm, "__init__", lambda *a, **k: None):
             return agent_llm.AgentRouter(agent, Q(model="m", litellm_kwargs={}, allowed_tries=1,
-                                                  invoke=base.invoke), seen)
+                                                  invoke=base.invoke), seen, samples=samples)
 
     def test_one_of_a_questions_forecasts_is_the_agents(self):
-        agent, base, seen = FakeLlm("agent"), FakeLlm("base"), set()
+        agent, base, seen = FakeLlm("agent"), FakeLlm("base"), {}
 
         async def five():
             return await asyncio.gather(*[self.router(agent, base, seen).invoke("q1")
@@ -190,11 +226,22 @@ class RouterTests(unittest.TestCase):
 
         self.assertEqual(sorted(asyncio.run(five())), ["agent"] + ["base"] * 4)
         self.assertEqual(asyncio.run(self.router(agent, base, seen).invoke("q2")), "agent")
+        self.assertEqual(agent.angles, [None, None])
+
+    def test_in_the_sprint_three_forecasts_are_the_agents_each_from_its_angle(self):
+        agent, base, seen = FakeLlm("agent"), FakeLlm("base"), {}
+
+        async def five():
+            return await asyncio.gather(*[self.router(agent, base, seen, samples=3).invoke("q1")
+                                          for _ in range(5)])
+
+        self.assertEqual(sorted(asyncio.run(five())), ["agent"] * 3 + ["base"] * 2)
+        self.assertEqual(sorted(agent.angles), [0, 1, 2])
 
     def test_a_failed_agent_hands_the_forecast_to_the_usual_forecaster(self):
         agent, base = FakeLlm("agent", fail=True), FakeLlm("base")
         with self.assertLogs(agent_llm.logger, level="WARNING"):
-            self.assertEqual(asyncio.run(self.router(agent, base, set()).invoke("q")), "base")
+            self.assertEqual(asyncio.run(self.router(agent, base, {}).invoke("q")), "base")
         self.assertEqual(base.prompts, ["q"])
 
     def test_the_log_names_the_post(self):
@@ -202,7 +249,7 @@ class RouterTests(unittest.TestCase):
 
         async def one():
             with spend.question(Q(id_of_post=46950)):
-                return await self.router(agent, base, set()).invoke("q")
+                return await self.router(agent, base, {}).invoke("q")
 
         with self.assertLogs(agent_llm.logger, level="INFO") as logs:
             self.assertEqual(asyncio.run(one()), "agent")
@@ -252,6 +299,71 @@ class CapTests(LedgerCase):
         self.assertFalse(spend.agent_room(15.0))
 
 
+SPRINT = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
+
+
+class SprintTests(LedgerCase):
+    """FutureEval's final sprint (spend.final_sprint): 27 Dec to 6 Jan."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ.pop("FINAL_SPRINT", None)
+        self.start(SPRINT - timedelta(days=60))
+
+    def fe(self, usd, when=SPRINT - timedelta(days=1), phase="forecast", tour="futureeval"):
+        line = self.line(usd, phase=phase, when=when)
+        line["tour"] = tour
+        return line
+
+    def test_only_between_the_renewal_and_the_close(self):
+        for when, on in ((datetime(2026, 12, 26, 23, tzinfo=timezone.utc), False),
+                         (datetime(2026, 12, 27, 0, 1, tzinfo=timezone.utc), True),
+                         (datetime(2027, 1, 6, 23, tzinfo=timezone.utc), True),
+                         (datetime(2027, 1, 7, 0, 1, tzinfo=timezone.utc), False)):
+            with self.subTest(when=when):
+                self.assertEqual(spend.final_sprint(when, "futureeval") is not None, on)
+                self.assertEqual(spend.agent_samples(when, "futureeval"),
+                                 spend.SPRINT_AGENT_SAMPLES if on else 1)
+
+    def test_only_futureeval_and_test(self):
+        self.assertIsNotNone(spend.final_sprint(SPRINT, "test"))
+        for tour in ("minibench", "market_pulse", "cup"):
+            self.assertIsNone(spend.final_sprint(SPRINT, tour), tour)
+            self.assertEqual(spend.agent_samples(SPRINT, tour), 1)
+
+    def test_off_by_variable_over_budget_or_at_its_cap(self):
+        with mock.patch.dict(os.environ, {"FINAL_SPRINT": "off"}):
+            self.assertIsNone(spend.final_sprint(SPRINT, "futureeval"))
+        # FutureEval spend before the sprint and in other tournaments does not count.
+        self.write(self.fe(30.0, when=spend.SPRINT_FROM - timedelta(days=1)),
+                   self.fe(30.0, tour="minibench"),
+                   self.fe(spend.SPRINT_MAX_USD - 1))
+        self.assertIsNotNone(spend.final_sprint(SPRINT, "futureeval"))
+        self.write(self.fe(1.0))
+        self.assertIsNone(spend.final_sprint(SPRINT, "futureeval"))
+        self.assertIsNotNone(spend.final_sprint(SPRINT, "test"))
+
+    def test_off_over_budget(self):
+        self.write(self.fe(100.0, tour="minibench"))
+        self.assertIsNone(spend.final_sprint(SPRINT, "futureeval"))
+
+    def test_off_without_a_ledger_history(self):
+        os.remove(self.path)
+        self.assertIsNone(spend.final_sprint(SPRINT, "futureeval"))
+        self.assertIsNotNone(spend.final_sprint(SPRINT, "test"))
+
+    def test_futureeval_keeps_five_forecasts_and_the_agent_its_cap_at_any_pace(self):
+        # Three days into the cycle with $60 spent: a pace far over the budget.
+        self.write(self.fe(60.0, tour="minibench"))
+        self.assertEqual(spend.prize_forecasts(SPRINT, "futureeval"), spend.WIDE_FORECASTS)
+        self.assertEqual(spend.prize_forecasts(SPRINT, "market_pulse"),
+                         spend.WIDE_FORECASTS_TIGHT)
+        self.assertEqual(spend.agent_forecaster(SPRINT, "futureeval"), spend.SPRINT_AGENT_MAX_USD)
+        self.assertIsNone(spend.agent_forecaster(SPRINT, "minibench"))
+        self.write(self.fe(spend.SPRINT_AGENT_MAX_USD, phase=spend.AGENT, tour="futureeval"))
+        self.assertIsNone(spend.agent_forecaster(SPRINT, "futureeval"))
+
+
 class MainWiringTests(unittest.TestCase):
     def test_futureeval_turns_it_on_and_the_next_tournament_off(self):
         with open(os.path.join(ROOT, "main.py"), encoding="utf-8") as handle:
@@ -273,11 +385,16 @@ class MainWiringTests(unittest.TestCase):
             main = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(main)
             bot = Q(agent_forecaster=None, agent_seen=None)
-            with mock.patch.object(main.spend, "agent_forecaster", return_value=15.0), \
-                    mock.patch.object(main.spend, "agent_room", return_value=True):
-                self.assertTrue(main.apply_agent_forecaster(bot, "futureeval"))
-                opened = [bot.agent_forecaster.gate() for _ in range(agent_llm.PER_RUN + 2)]
-            self.assertEqual(opened, [True] * agent_llm.PER_RUN + [False, False])
+            for samples in (1, 3):
+                bot = Q(agent_forecaster=None, agent_seen=None)
+                with mock.patch.object(main.spend, "agent_forecaster", return_value=15.0), \
+                        mock.patch.object(main.spend, "agent_samples", return_value=samples), \
+                        mock.patch.object(main.spend, "agent_room", return_value=True):
+                    self.assertTrue(main.apply_agent_forecaster(bot, "futureeval"))
+                    calls = agent_llm.PER_RUN * samples
+                    opened = [bot.agent_forecaster.gate() for _ in range(calls + 2)]
+                self.assertEqual(opened, [True] * calls + [False, False])
+                self.assertEqual(bot.agent_samples, samples)
             with mock.patch.object(main.spend, "agent_forecaster", return_value=None):
                 bot = Q(agent_forecaster=None, agent_seen=None)
                 self.assertFalse(main.apply_agent_forecaster(bot, "futureeval"))
