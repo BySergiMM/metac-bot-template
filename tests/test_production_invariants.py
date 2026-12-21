@@ -982,6 +982,9 @@ class WorkflowInvariants(unittest.TestCase):
             "milestone2_summary.json",
             "milestone2_report.txt",
         },
+        # The Monday WhatsApp text: the bot's own places, points and month's
+        # spend, all of it already printed in the same run's public log.
+        "weekly_report.yaml": {"message.txt"},
     }
 
     @staticmethod
