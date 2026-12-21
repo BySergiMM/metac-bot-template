@@ -14,8 +14,10 @@ the bot's row has any. The workflow adds one line of Claude spend.
 Only in the log: questions forecast and resolved this week; coverage for
 FutureEval, MiniBench and Market Pulse (questions whose scheduled close fell in
 the week and carry no forecast of the bot's, roadmap A12; the same audit
-research/health_check.py runs daily, over the week here); and the current
-system's calibration, aggregates only (research/calibration.py).
+research/health_check.py runs daily, over the week here). The current system's
+calibration, aggregates only (research/calibration.py), is a separate run
+(--calibration): it fetches every resolved post one by one, so it takes longer
+each week, and in December 2026 it was using up the time the message needed.
 
 Read-only by construction: everything goes through MetaculusReadClient
 (GET only, raises on any other verb) with the bot's own token. The previous
@@ -326,33 +328,38 @@ def _resolved_since_new_system(post: dict[str, Any]) -> bool:
     return bool(post.get("resolved") and closed and closed >= cutoff)
 
 
+def _fetch_details(client: MetaculusReadClient, posts: list[dict[str, Any]],
+                   wanted: Callable[[dict[str, Any]], bool]) -> int:
+    """Swap the wanted posts for their /posts/<id>/ version, in place; how
+    many were read. The listing carries resolutions but not the bot's own
+    forecasts (my_forecasts is null there). One request each, about 3 s."""
+    detailed = 0
+    for i, post in enumerate(posts):
+        if not wanted(post):
+            continue
+        try:
+            posts[i] = client.get_json(f"/posts/{post['id']}/")
+            detailed += 1
+        except MetaculusReadError:
+            pass
+    return detailed
+
+
 def build(client: MetaculusReadClient, today: date, log: Callable[[str], None] = print
-          ) -> tuple[list[dict[str, Any]], date, date, dict[str, Any] | None]:
+          ) -> tuple[list[dict[str, Any]], date, date]:
     week_end = today - timedelta(days=1)
     week_start = today - timedelta(days=7)
     since = datetime.combine(week_start, datetime.min.time(), tzinfo=timezone.utc)
     until = datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc)
     posts = client.get_posts_forecasted_by(BOT_USER_ID)
     log(f"posts_forecasted_by_bot={len(posts)}")
-    # The listing carries resolutions but not the bot's own forecasts
-    # (my_forecasts is null there); those come only from /posts/<id>/. Fetch
-    # just the posts that can hold a forecast made this week (still open, or
-    # closed since the week began) or that the calibration reads (resolved
-    # after the current system started).
-    detailed = 0
-    for i, post in enumerate(posts):
-        closed = _parse(post.get("actual_close_time"))
-        if (post.get("status") == "open" or (closed and closed >= since)
-                or _resolved_since_new_system(post)):
-            try:
-                posts[i] = client.get_json(f"/posts/{post['id']}/")
-                detailed += 1
-            except MetaculusReadError:
-                pass
-    log(f"posts_detailed={detailed}")
-    # Which posts the calibration reads: post ids only (public).
-    calibrated = sorted(p["id"] for p in posts if _resolved_since_new_system(p))
-    log(f"calibration_posts n={len(calibrated)} ids={calibrated}")
+    # Only the posts that can hold a forecast made this week: still open, or
+    # closed since the week began.
+    def this_week(post: dict[str, Any]) -> bool:
+        closed = _closed_at(post)
+        return post.get("status") == "open" or bool(closed and closed >= since)
+
+    log(f"posts_detailed={_fetch_details(client, posts, this_week)}")
     rows = []
     for t in targets(today):
         standing, note = fetch_standing(client, t.project)
@@ -371,20 +378,27 @@ def build(client: MetaculusReadClient, today: date, log: Callable[[str], None] =
             f"activity={act} coverage={cov}")
         rows.append({"key": t.key, "label": t.label, "standing": standing, "activity": act,
                      "coverage": cov})
-    try:
-        calib = calibration.summarise(q for post in posts for q in _questions(post))
-    except Exception as exc:  # noqa: BLE001 - the rest of the report still goes
-        log(f"calibration_failed reason={type(exc).__name__}")
-        calib = None
+    return rows, week_start, week_end
+
+
+def log_calibration(client: MetaculusReadClient, log: Callable[[str], None] = print
+                    ) -> dict[str, Any]:
+    """The current system's calibration, for the log only."""
+    posts = client.get_posts_forecasted_by(BOT_USER_ID)
+    log(f"posts_forecasted_by_bot={len(posts)}")
+    log(f"posts_detailed={_fetch_details(client, posts, _resolved_since_new_system)}")
+    # Which posts the calibration reads: post ids only (public).
+    calibrated = sorted(p["id"] for p in posts if _resolved_since_new_system(p))
+    log(f"calibration_posts n={len(calibrated)} ids={calibrated}")
+    calib = calibration.summarise(q for post in posts for q in _questions(post))
     # Counts only: these logs are public.
-    log(f"calibration binary={calib and calib['binary']} multiple_choice={calib and calib['multiple_choice']} continuous={calib and calib['continuous']}"
-        f" skipped={calib and calib['skipped']}")
-    for t in (calib or {}).get("not_current") or []:
+    log(f"calibration binary={calib['binary']} multiple_choice={calib['multiple_choice']}"
+        f" continuous={calib['continuous']} skipped={calib['skipped']}")
+    for t in calib.get("not_current") or []:
         log("calibration_not_current " + " ".join(f"{k}={v}" for k, v in t.items()))
-    if calib is not None:
-        for line in calibration.render(calib):
-            log(line)
-    return rows, week_start, week_end, calib
+    for line in calibration.render(calib):
+        log(line)
+    return calib
 
 
 def _shape(value: Any, depth: int = 0) -> Any:
@@ -426,17 +440,24 @@ def probe(client: MetaculusReadClient, today: date) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--state", required=True, help="last week's JSON; rewritten unless --dry-run")
-    ap.add_argument("--out", required=True, help="where to write the message text")
+    ap.add_argument("--state", help="last week's JSON; rewritten unless --dry-run")
+    ap.add_argument("--out", help="where to write the message text")
+    ap.add_argument("--calibration", action="store_true",
+                    help="log the calibration instead of building the message")
     ap.add_argument("--dry-run", action="store_true", help="do not update --state")
     args = ap.parse_args(argv)
+    if not args.calibration and not (args.state and args.out):
+        ap.error("--state and --out are required to build the message")
 
     token = os.environ.get("METACULUS_TOKEN", "")
     client = MetaculusReadClient(token)
+    if args.calibration:
+        log_calibration(client)
+        return 0
     today = datetime.now(timezone.utc).date()
     if args.dry_run:
         probe(client, today)
-    rows, _week_start, week_end, _calib = build(client, today)
+    rows, _week_start, week_end = build(client, today)
 
     previous = None
     if os.path.exists(args.state):

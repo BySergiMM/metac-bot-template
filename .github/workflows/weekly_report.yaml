@@ -18,6 +18,16 @@ name: Weekly report (WhatsApp)
 # run_bot_on_tournament.yaml keeps in the same cache (spend.py). Read only:
 # this workflow never saves the ledger. Calibration, coverage and the week's
 # spend in detail stay in this run's log.
+#
+# Who sends it: CallMeBot has answered HTTP 403 since 2026-11-02, to GitHub's
+# runners and to gl65 alike, so the message is also kept as the artifact
+# "weekly-message" (nothing in it that this public log does not show) for the
+# Dagu job to send through gl65's own WhatsApp gateway. With server_sends the
+# CallMeBot step is skipped, so the message cannot arrive twice.
+#
+# The calibration is a job of its own, after the message: it reads every
+# resolved post one by one, longer each week, and it ran the report out of
+# its 20 minutes on 7 and 21 December 2026.
 
 on:
   workflow_dispatch:
@@ -32,6 +42,11 @@ on:
         required: false
         default: false
         type: boolean
+      server_sends:
+        description: "gl65 collects the message and sends it; skip CallMeBot"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -43,7 +58,7 @@ concurrency:
 jobs:
   report:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -89,16 +104,41 @@ jobs:
           python spend.py month-line >> message.txt
           cat message.txt
 
-      - name: Send on WhatsApp
-        if: ${{ inputs.dry_run != true }}
-        env:
-          CALLMEBOT_APIKEY: ${{ secrets.CALLMEBOT_APIKEY }}
-          CALLMEBOT_PHONE_NUMBER: ${{ secrets.CALLMEBOT_PHONE_NUMBER }}
-        run: python scripts/notify.py whatsapp < message.txt
-
       - name: Save this week's numbers
         if: ${{ inputs.dry_run != true && inputs.test_send != true }}
         uses: actions/cache/save@v4
         with:
           path: weekly_state.json
           key: weekly-report-${{ github.run_id }}
+
+      - name: Keep the message for gl65
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekly-message
+          path: message.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Send on WhatsApp
+        if: ${{ inputs.dry_run != true && inputs.server_sends != true }}
+        env:
+          CALLMEBOT_APIKEY: ${{ secrets.CALLMEBOT_APIKEY }}
+          CALLMEBOT_PHONE_NUMBER: ${{ secrets.CALLMEBOT_PHONE_NUMBER }}
+        run: python scripts/notify.py whatsapp < message.txt
+
+  calibration:
+    needs: report
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Log the calibration
+        env:
+          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
+        run: python research/weekly_report.py --calibration
