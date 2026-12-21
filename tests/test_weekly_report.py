@@ -201,11 +201,49 @@ class CoverageTests(unittest.TestCase):
         client.get_posts_forecasted_by = lambda user_id: []
         with mock.patch.object(wr, "fetch_standing", return_value=(None, "stub")), \
                 mock.patch.object(wr, "project_id", return_value=None):
-            rows, _start, _end, calib = wr.build(client, self.TODAY, log=lambda _line: None)
-        self.assertEqual((calib["binary"], calib["continuous"]), (0, 0))
+            rows, _start, _end = wr.build(client, self.TODAY, log=lambda _line: None)
         audited = {r["key"] for r in rows if r["coverage"] is not None}
         self.assertEqual(audited, set(wr.COVERAGE_KEYS))
         self.assertEqual(len(client.params), len(wr.COVERAGE_KEYS))
+
+
+class DetailFetchTests(unittest.TestCase):
+    """Each detailed post costs about 3 s. The message must not wait for the
+    calibration's, which grow every week (349 on 2026-12-14; the 20 minutes of
+    the job ran out on 7 and 21 December and nothing was sent)."""
+
+    TODAY = date(2026, 12, 21)
+
+    def client(self):
+        def post(pid, status, closed, resolution=None):
+            return {"id": pid, "status": status, "actual_close_time": closed,
+                    "question": {"id": pid, "type": "binary", "resolution": resolution,
+                                 "actual_close_time": closed}}
+
+        client = mock.Mock()
+        client.get_posts_forecasted_by.return_value = [
+            post(900601, "open", None),
+            post(900602, "closed", "2026-12-16T00:00:00Z"),
+            post(900603, "resolved", "2026-11-10T00:00:00Z", "yes"),
+        ]
+        client.get_json.side_effect = lambda path: {
+            "id": int(path.strip("/").split("/")[-1]), "resolved": True,
+            "actual_close_time": "2026-11-10T00:00:00Z"}
+        return client
+
+    def fetched(self, client):
+        return [call.args[0] for call in client.get_json.call_args_list]
+
+    def test_the_message_reads_only_this_weeks_posts(self):
+        client = self.client()
+        with mock.patch.object(wr, "targets", return_value=[]):
+            wr.build(client, self.TODAY, log=lambda _line: None)
+        self.assertEqual(self.fetched(client), ["/posts/900601/", "/posts/900602/"])
+
+    def test_the_calibration_reads_the_resolved_posts(self):
+        client = self.client()
+        wr.log_calibration(client, log=lambda _line: None)
+        self.assertEqual(self.fetched(client), ["/posts/900603/"])
 
 
 class TargetTests(unittest.TestCase):
@@ -244,3 +282,22 @@ class WiringTests(unittest.TestCase):
         src = self.read(".github", "workflows", "weekly_report.yaml")
         self.assertNotIn("main.py", src)
         self.assertNotIn("poetry install", src)
+
+    def test_the_numbers_and_the_message_are_kept_before_whatsapp_can_fail(self):
+        """CallMeBot answered 403 to every report from 2026-11-02 on; the step
+        failed first, so the numbers were never saved either."""
+        import yaml
+
+        jobs = yaml.safe_load(self.read(".github", "workflows", "weekly_report.yaml"))["jobs"]
+        names = [s.get("name") for s in jobs["report"]["steps"]]
+        send = names.index("Send on WhatsApp")
+        self.assertLess(names.index("Save this week's numbers"), send)
+        self.assertLess(names.index("Keep the message for gl65"), send)
+
+    def test_the_calibration_is_its_own_job_after_the_report(self):
+        import yaml
+
+        jobs = yaml.safe_load(self.read(".github", "workflows", "weekly_report.yaml"))["jobs"]
+        self.assertEqual(jobs["calibration"]["needs"], "report")
+        self.assertIn("--calibration", str(jobs["calibration"]["steps"]))
+        self.assertNotIn("--calibration", str(jobs["report"]["steps"]))
