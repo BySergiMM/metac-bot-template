@@ -162,7 +162,8 @@ class ExtraGeminiCredentialsAreInertTests(unittest.TestCase):
 
 
 HAIKU = "anthropic/claude-haiku-5-5"
-OPUS = "anthropic/claude-opus-5-5"
+OPUS = "anthropic/claude-opus-5-6"
+PREVIOUS_OPUS = "anthropic/claude-opus-5-5"
 
 
 def chains_by_role(pm, models):
@@ -225,8 +226,8 @@ class ChainsNameEachBackendOnceTests(unittest.TestCase):
                         )
 
     def test_the_production_chains_are_exactly_these_and_in_this_order(self):
-        """Opus forecasts with Sonnet then Haiku behind it (Sonnet since
-        2026-11-16); the rest is Haiku. Nothing from another provider, so
+        """Opus forecasts with the previous Opus (2026-12-22), Sonnet
+        (2026-11-16) and Haiku behind it; the rest is Haiku. Nothing from another provider, so
         nothing can stand in for Opus unnoticed on a key nobody is watching
         (the failure of 2026-10-25)."""
         pm = load(**self.PRODUCTION)
@@ -234,7 +235,7 @@ class ChainsNameEachBackendOnceTests(unittest.TestCase):
         self.assertEqual(chains["researcher"], [[HAIKU]])
         self.assertEqual(chains["summarizer"], [[HAIKU]])
         self.assertEqual(chains["parser"], [[HAIKU]])
-        self.assertEqual(chains["default"], [[OPUS, "anthropic/claude-sonnet-5-5", HAIKU]])
+        self.assertEqual(chains["default"], [[OPUS, PREVIOUS_OPUS, "anthropic/claude-sonnet-5-6", HAIKU]])
 
     def test_the_cheap_fallback_never_votes_in_the_forecaster_ensemble(self):
         pm = load(**self.PRODUCTION)
@@ -489,13 +490,16 @@ class ForecasterReasoningTests(unittest.TestCase):
         default = self._role_entry(pm.build_block(pm.DEFAULTS), "default", "summarizer")
         self.assertIn('effort="high"', default)
 
-    def test_sonnet_backs_opus_up_before_haiku(self):
-        """A failed Opus call goes to Sonnet 5.5 at high effort first; Haiku
-        is the last rung (2026-11-16)."""
+    def test_the_previous_opus_then_sonnet_back_opus_up_before_haiku(self):
+        """A failed Opus call goes to the previous Opus, then Sonnet, both at
+        high effort; Haiku is the last rung (2026-11-16, 2026-12-22)."""
         pm = load(**self.PRODUCTION)
         default = self._role_entry(pm.build_block(pm.DEFAULTS), "default", "summarizer")
-        sonnet = "anthropic/claude-sonnet-5-5"
-        self.assertLess(default.index(OPUS), default.index(sonnet))
+        sonnet = "anthropic/claude-sonnet-5-6"
+        self.assertLess(default.index(OPUS), default.index(PREVIOUS_OPUS))
+        self.assertLess(default.index(PREVIOUS_OPUS), default.index(sonnet))
+        previous_line = next(l for l in default.splitlines() if PREVIOUS_OPUS in l)
+        self.assertIn('effort="high"', previous_line)
         self.assertLess(default.index(sonnet), default.index(HAIKU))
         sonnet_line = next(l for l in default.splitlines() if sonnet in l)
         self.assertIn('effort="high"', sonnet_line)

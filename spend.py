@@ -487,8 +487,8 @@ def prize_forecasts(now: datetime | None = None, tournament: str | None = None) 
 
 
 #: The prize tournaments' forecaster once over budget (main.budget_forecaster):
-#: Sonnet 5.5 at high effort, about half Opus's price, instead of Haiku.
-BUDGET_FORECASTER = "anthropic/claude-sonnet-5-5"
+#: Sonnet 5.6 at high effort, about half Opus's price, instead of Haiku.
+BUDGET_FORECASTER = "anthropic/claude-sonnet-5-6"
 #: Behind it when Sonnet refuses, times out or errors, as in the pinned chain.
 BUDGET_FORECASTER_FALLBACK = "anthropic/claude-haiku-5-5"
 

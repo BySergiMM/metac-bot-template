@@ -69,7 +69,7 @@ class ResearchLoopTests(unittest.TestCase):
             out = run(cr.research("What will BTC close at?", engine_key="sonnet"))
         self.assertEqual(out, "BTC was $61,200 on 2026-10-14.")
         call = fake.calls[0]
-        self.assertEqual(call["model"], "claude-sonnet-5-5")
+        self.assertEqual(call["model"], "claude-sonnet-5-6")
         self.assertEqual(call["tools"][0]["type"], "web_search_20260209")
         self.assertEqual(call["tools"][0]["max_uses"], cr.ROUNDS[("sonnet", "full")][0])
         self.assertEqual(call["output_config"], {"effort": cr.EFFORT})
@@ -439,7 +439,7 @@ class DossierOptionTests(unittest.TestCase):
                             effort="high"))
         self.assertEqual([c["output_config"]["effort"] for c in fake.calls], ["high", "high"])
         self.assertEqual([c["tools"][0]["max_uses"] for c in fake.calls], list(cr.ROUNDS[("opus", "dossier")]))
-        self.assertEqual(fake.calls[0]["model"], "claude-opus-5-5")
+        self.assertEqual(fake.calls[0]["model"], "claude-opus-5-6")
 
     def test_on_cost_gets_the_dollars_even_when_the_call_fails(self):
         got = []

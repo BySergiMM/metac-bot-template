@@ -71,7 +71,7 @@ def read(*parts):
         return handle.read()
 
 
-def call(t, usd, model="claude-opus-5-5", tour="futureeval", phase="forecast"):
+def call(t, usd, model="claude-opus-5-6", tour="futureeval", phase="forecast"):
     return {"t": t.isoformat(timespec="seconds"), "run": "r1", "tour": tour, "q": 1,
             "phase": phase, "provider": "anthropic", "model": model, "in": 1, "out": 1,
             "searches": 0, "usd": usd}
@@ -203,7 +203,7 @@ class SwitchTests(LedgerCase):
         self.assertIsNone(spend.forecaster_boost(NOW, "futureeval"))
 
     def test_the_cap_counts_only_the_boost_models_rows_in_any_phase(self):
-        self.write(call(NOW - timedelta(hours=3), 5.0, model="claude-sonnet-5-5"),
+        self.write(call(NOW - timedelta(hours=3), 5.0, model="claude-sonnet-5-6"),
                    call(NOW - timedelta(hours=2), 2.0, model="claude-fable-5-2", phase="research"),
                    call(NOW - timedelta(hours=1), 1.5, model="claude-fable-5-2", tour="test"))
         self.on()
@@ -448,16 +448,17 @@ class ChainTests(LedgerCase):
         with mock.patch("anthropic.AsyncAnthropic", fake), real_forecasting_tools():
             return asyncio.run(go())
 
-    def test_it_is_fable_then_the_pinned_opus_then_sonnet(self):
+    def test_it_is_fable_then_the_pinned_opus_and_its_fallbacks(self):
         llm = BOTMOD.boost_forecaster(BOOST)
         self.assertIsInstance(llm, fallback_llm.FallbackLlm)
-        fable, opus, sonnet = llm._backends
+        fable, opus, previous, sonnet = llm._backends
         self.assertEqual([b.model for b in llm._backends],
-                         [FABLE, pin_models.OPUS_FORECASTER, spend.BUDGET_FORECASTER])
+                         [FABLE, pin_models.OPUS_FORECASTER, "anthropic/claude-opus-5-5",
+                          spend.BUDGET_FORECASTER])
         self.assertEqual((fable.effort, fable.max_tokens, fable.max_retries), ("high", 32000, 0))
         self.assertEqual(opus.effort, pin_models.FORECASTER_REASONING[pin_models.OPUS_FORECASTER])
         self.assertEqual((opus.max_tokens, opus.max_retries, opus.gate), (claude_llm.MAX_TOKENS, None, None))
-        self.assertEqual(sonnet.effort, "high")
+        self.assertEqual((previous.effort, sonnet.effort), ("high", "high"))
         self.assertEqual(llm.model, FABLE)
 
     def test_fable_gets_adaptive_thinking_high_effort_and_room_to_think(self):
@@ -472,32 +473,40 @@ class ChainTests(LedgerCase):
 
     def test_a_fable_refusal_is_served_by_opus(self):
         fake = ByModel(**{"claude-fable-5-2": reply(LEAK, stop="refusal"),
-                          "claude-opus-5-5": reply("Probability: 37%")})
+                          "claude-opus-5-6": reply("Probability: 37%")})
         prediction = self.predict(self.bot(BOTMOD.boost_forecaster(BOOST)), fake)
-        self.assertEqual(fake.asked, ["claude-fable-5-2", "claude-opus-5-5"])
+        self.assertEqual(fake.asked, ["claude-fable-5-2", "claude-opus-5-6"])
         self.assertAlmostEqual(prediction.prediction_value, 0.37)
         # Opus keeps the SDK's retries; only Fable's are off.
         self.assertEqual(fake.clients[1], {"timeout": 420})
 
     def test_a_fable_timeout_is_served_by_opus(self):
         fake = ByModel(**{"claude-fable-5-2": timeout(),
+                          "claude-opus-5-6": reply("Probability: 37%")})
+        prediction = self.predict(self.bot(BOTMOD.boost_forecaster(BOOST)), fake)
+        self.assertEqual(fake.asked, ["claude-fable-5-2", "claude-opus-5-6"])
+        self.assertAlmostEqual(prediction.prediction_value, 0.37)
+
+    def test_the_new_opus_failing_too_hands_the_sample_to_the_previous_one(self):
+        fake = ByModel(**{"claude-fable-5-2": timeout(),
+                          "claude-opus-5-6": RuntimeError(LEAK),
                           "claude-opus-5-5": reply("Probability: 37%")})
         prediction = self.predict(self.bot(BOTMOD.boost_forecaster(BOOST)), fake)
-        self.assertEqual(fake.asked, ["claude-fable-5-2", "claude-opus-5-5"])
+        self.assertEqual(fake.asked, ["claude-fable-5-2", "claude-opus-5-6", "claude-opus-5-5"])
         self.assertAlmostEqual(prediction.prediction_value, 0.37)
 
     def test_once_the_cap_is_reached_fable_is_not_even_asked(self):
         os.environ["SPEND_LEDGER_PATH"] = self.path
         self.write(call(datetime.now(timezone.utc), 15.0, model="claude-fable-5-2"))
         fake = ByModel(**{"claude-fable-5-2": reply("Probability: 80%"),
-                          "claude-opus-5-5": reply("Probability: 37%")})
+                          "claude-opus-5-6": reply("Probability: 37%")})
         prediction = self.predict(self.bot(BOTMOD.boost_forecaster(BOOST)), fake)
-        self.assertEqual(fake.asked, ["claude-opus-5-5"])
+        self.assertEqual(fake.asked, ["claude-opus-5-6"])
         self.assertAlmostEqual(prediction.prediction_value, 0.37)
 
     def test_control_a_bare_fable_loses_the_sample_on_a_refusal(self):
         fake = ByModel(**{"claude-fable-5-2": reply(LEAK, stop="refusal"),
-                          "claude-opus-5-5": reply("Probability: 37%")})
+                          "claude-opus-5-6": reply("Probability: 37%")})
         bare = claude_llm.ClaudeLlm(model=FABLE, effort="high", timeout=420)
         with self.assertRaises(RuntimeError):
             self.predict(self.bot(bare), fake)

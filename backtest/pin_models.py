@@ -167,8 +167,14 @@ import sys
 # Lite forecasting in Opus's place for nine days, unnoticed. Everything now runs
 # on the Claude credit through backtest.claude_llm.ClaudeLlm. main.py chooses per
 # tournament whether the forecaster is Opus or Haiku; the budget is what decides.
+#
+# Opus 5.6 since 2026-12-22, the day after its release: the same price and
+# tokenizer as Opus 5.5 ($4/$20 per Mtok), knowledge to October 2026 instead of
+# June. No one has published how it forecasts, so Opus 5.5 stays right behind
+# it (FORECASTER_FALLBACK) and both effort levels are "high". Compare the
+# "claude_llm model=... out= usd=" log lines for what each one costs.
 DEFAULTS = {
-    "default": "anthropic/claude-opus-5-5",
+    "default": "anthropic/claude-opus-5-6",
     "researcher": "anthropic/claude-haiku-5-5",
     "summarizer": "anthropic/claude-haiku-5-5",
     "parser": "anthropic/claude-haiku-5-5",
@@ -197,13 +203,15 @@ FALLBACK_CHAIN = [
 
 # The forecaster's own first fallback, ahead of FALLBACK_CHAIN, for the
 # "default" role only (2026-11-16, leaders research). A weak model voting as
-# an equal sample is what the top bots avoid: when Opus fails, Sonnet 5.5 at
-# high effort answers, and Haiku only if Sonnet fails too. On the Fall 2026
+# an equal sample is what the top bots avoid: when Opus fails, the previous
+# Opus answers (2026-12-22), then Sonnet at high effort, and Haiku only if all
+# of them fail. On the Fall 2026
 # FutureEval board Metaculus' own template scored 476 with Sonnet 5.5 against
 # 445 with Opus 5.5, at half Opus's price. Research, summary and parsing keep
 # FALLBACK_CHAIN alone: they summarise, they are not scored.
 FORECASTER_FALLBACK = [
-    ("anthropic/claude-sonnet-5-5", "ANTHROPIC_API_KEY"),
+    ("anthropic/claude-opus-5-5", "ANTHROPIC_API_KEY"),
+    ("anthropic/claude-sonnet-5-6", "ANTHROPIC_API_KEY"),
 ]
 
 # Which of those can serve the PARSER. The parser is the one role whose output
@@ -376,7 +384,8 @@ RATE_LIMITED_MODELS = frozenset(
     {
         "anthropic/claude-haiku-5-5",
         "anthropic/claude-opus-5-5",
-        "anthropic/claude-sonnet-5-5",
+        "anthropic/claude-opus-5-6",
+        "anthropic/claude-sonnet-5-6",
         "asknews/news-summaries",
         "gemini/gemini-3.5-flash-lite",
         "groq/openai/gpt-oss-120b",
@@ -439,13 +448,14 @@ TRIES_STANDALONE = 3
 # for the OpenRouter endpoint). The cheap fallbacks and the other roles are left
 # as they were. Thinking takes longer, hence the larger timeout.
 FORECASTER_REASONING = {
+    "anthropic/claude-opus-5-6": "high",
     "anthropic/claude-opus-5-5": "high",
     # "high" again since 2026-11-16 (it was "xhigh" from 2026-10-24; see "IS
     # OPUS ACTUALLY REASONING?" below). Metaculus validates its reference bots
     # at "high", FutureSearch found Opus at xhigh no better than Fable 5 over
     # ~1,900 questions, and no one measured xhigh beating high; high costs
     # about $0.065 a question less over three forecasts.
-    "anthropic/claude-sonnet-5-5": "high",
+    "anthropic/claude-sonnet-5-6": "high",
     "openrouter/anthropic/claude-opus-5.5": "xhigh",
     "openrouter/openai/gpt-5.6-sol": "high",
 }
@@ -471,7 +481,7 @@ FORECASTER_TIMEOUT_SECONDS = 420
 # Opus 5.5, which would fail every Opus call over to Sol or Haiku without an
 # error anywhere, so anything outside this list is ignored with a warning.
 # Read once, at import time, for the reason ACTIVE_FALLBACKS is.
-OPUS_FORECASTER = "anthropic/claude-opus-5-5"
+OPUS_FORECASTER = "anthropic/claude-opus-5-6"
 OPUS_EFFORTS = ("low", "medium", "high", "xhigh")
 _OPUS_EFFORT_OVERRIDE = os.environ.get("FORECASTER_REASONING_OPUS", "").strip().lower()
 if _OPUS_EFFORT_OVERRIDE in OPUS_EFFORTS:
