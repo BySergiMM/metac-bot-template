@@ -191,6 +191,7 @@ class CliWhatsappCommand(unittest.TestCase):
         env = dict(os.environ)
         env.pop("CALLMEBOT_APIKEY", None)
         env.pop("CALLMEBOT_PHONE_NUMBER", None)
+        env.pop("ALERT_OUTBOX", None)
         result = subprocess.run(
             [sys.executable, os.path.join(ROOT, "scripts", "notify.py"), "whatsapp",
              "--message", "test"],
