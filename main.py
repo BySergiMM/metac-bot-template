@@ -89,7 +89,7 @@ def _qtype(question) -> str:
 
 def budget_forecaster():
     """The prize tournaments' forecaster once over budget (spend.prize_forecasts
-    == 0): Sonnet 5.5 at high effort, then Haiku, through FallbackLlm like the
+    == 0): Sonnet 5.6 at high effort, then Haiku, through FallbackLlm like the
     pinned forecaster. A bare ClaudeLlm here failed the sample outright on one
     refusal or timeout, because SummerTemplateBot2026.get_llm hands the
     override out as it is (2026-11-22)."""
@@ -119,8 +119,8 @@ BOOST_MAX_TOKENS = 32000
 
 def boost_forecaster(boost: spend.ForecasterBoost):
     """The forecaster while spend.forecaster_boost is on: the boost model
-    (Fable 5.2) at effort "high", then the pinned forecaster's Opus at its own
-    effort, then Sonnet, so a refusal, a timeout or the cap hands the sample
+    (Fable 5.2) at effort "high", then the pinned forecaster's Opus and its
+    fallbacks (the previous Opus, Sonnet) at their own effort, so a refusal, a timeout or the cap hands the sample
     to what production forecasts with anyway.
 
     Fable 5.2 accepts what ClaudeLlm sends, per Anthropic's migration guide
@@ -133,17 +133,15 @@ def boost_forecaster(boost: spend.ForecasterBoost):
     from backtest import claude_llm, fallback_llm, pin_models
 
     timeout = pin_models.FORECASTER_TIMEOUT_SECONDS
-    opus = pin_models.OPUS_FORECASTER
+    usual = [pin_models.OPUS_FORECASTER, *(m for m, _env in pin_models.FORECASTER_FALLBACK)]
     return fallback_llm.FallbackLlm([
         # No SDK retries: a timeout retried twice would hold the sample for
         # three times 420 s before Opus is asked.
         claude_llm.ClaudeLlm(model=boost.model, effort="high", timeout=timeout,
                              max_tokens=BOOST_MAX_TOKENS, max_retries=0,
                              gate=lambda: spend.boost_room(boost.model, boost.cap)),
-        claude_llm.ClaudeLlm(model=opus, effort=pin_models.FORECASTER_REASONING[opus], timeout=timeout),
-        claude_llm.ClaudeLlm(model=spend.BUDGET_FORECASTER,
-                             effort=pin_models.FORECASTER_REASONING[spend.BUDGET_FORECASTER],
-                             timeout=timeout),
+        *(claude_llm.ClaudeLlm(model=m, effort=pin_models.FORECASTER_REASONING[m], timeout=timeout)
+          for m in usual),
     ])
 
 
@@ -348,7 +346,7 @@ class SummerTemplateBot2026(ForecastBot):
     cheap_forecast = False
 
     #: The forecaster for the prize tournaments once the budget is spent
-    #: (spend.prize_forecasts() == 0): Sonnet 5.5 at high effort, not Haiku
+    #: (spend.prize_forecasts() == 0): Sonnet 5.6 at high effort, not Haiku
     #: (2026-11-16, leaders research: a weak model voting is what the top bots
     #: avoid; Metaculus' template scored 476 with Sonnet 5.5 against 445 with
     #: Opus 5.5 on the Fall 2026 FutureEval board, at half Opus's price).

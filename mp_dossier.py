@@ -12,7 +12,7 @@ The per-question research (Haiku, about twelve searches) rarely gets as far
 as a company's own reconciliation items.
 
 So once, ahead of the closes, every company with an open Market Pulse
-question gets one deep research pass (Opus 5.5 with dynamic-filtering web
+question gets one deep research pass (Opus 5.6 with dynamic-filtering web
 search, two gap-driven rounds) into a dossier of dated, sourced FACTS: the
 release date, consensus, the company's guidance, the items that will move GAAP
 away from the non-GAAP consensus this quarter, the recent history and what

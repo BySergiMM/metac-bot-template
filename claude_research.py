@@ -77,14 +77,18 @@ class Engine:
 #: 5.5, and Haiku 5.5 prompts over 100,000 tokens pay $0.50/$2.50 (5x) -- a
 #: long search loop reaches that, so each request is priced on its own size.
 ENGINES = {
-    "sonnet": Engine("claude-sonnet-5-5", "web_search_20260209", 2.0 / 1e6, 10.0 / 1e6, True,
+    "sonnet": Engine("claude-sonnet-5-6", "web_search_20260209", 2.0 / 1e6, 10.0 / 1e6, True,
                      cache_read=0.05),
     "haiku": Engine("claude-haiku-5-5", "web_search_20250305", 0.10 / 1e6, 0.50 / 1e6, False,
                     long_prompt=100_000, long_factor=5.0),
     # Market Pulse earnings dossiers only (mp_dossier.py, 2026-10-25): $4/$20
     # per M, cache hits 0.05x (same pricing page).
-    "opus": Engine("claude-opus-5-5", "web_search_20260209", 4.0 / 1e6, 20.0 / 1e6, False,
+    # Opus and Sonnet 5.6 since 2026-12-22, at the 5.5 prices (same page).
+    "opus": Engine("claude-opus-5-6", "web_search_20260209", 4.0 / 1e6, 20.0 / 1e6, False,
                    cache_read=0.05),
+    # The forecaster's first fallback (pin_models.FORECASTER_FALLBACK).
+    "opus-5.5": Engine("claude-opus-5-5", "web_search_20260209", 4.0 / 1e6, 20.0 / 1e6, False,
+                       cache_read=0.05),
     # Not used by default (2026-11-22): here so a ClaudeLlm or a research call
     # can name Fable 5.2 without a code change. $8/$40 per M, cache hits
     # $0.20/M, which is 0.025x (Claude API skill's model table, cached

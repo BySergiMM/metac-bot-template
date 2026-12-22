@@ -172,7 +172,7 @@ class InvokeTests(LedgerCase):
 
     def test_a_refusal_is_logged_with_its_stop_reason(self):
         fake = FakeAnthropic([reply(stop="refusal")])
-        llm = ClaudeLlm(model="anthropic/claude-sonnet-5-5")
+        llm = ClaudeLlm(model="anthropic/claude-sonnet-5-6")
         with self.assertLogs("backtest.claude_llm", level="INFO") as logs:
             with self.assertRaises(RuntimeError):
                 self.run_llm(fake, lambda: llm.invoke("prompt"))
@@ -363,7 +363,7 @@ class MainWiringTests(unittest.TestCase):
         self.assertIn("budget_forecaster() if opus_forecasts == 0 else None", body)
         self.assertIn('claude_llm.ClaudeLlm(model=spend.BUDGET_FORECASTER, effort="high"', self.src)
         self.assertIn("return fallback_llm.FallbackLlm([", self.src)
-        self.assertEqual(spend.BUDGET_FORECASTER, "anthropic/claude-sonnet-5-5")
+        self.assertEqual(spend.BUDGET_FORECASTER, "anthropic/claude-sonnet-5-6")
         haiku = self.tail[self.tail.index("def forecast_with_haiku()"):]
         self.assertIn("template_bot.forecaster_override = None", haiku[:300])
 

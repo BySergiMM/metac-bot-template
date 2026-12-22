@@ -12,7 +12,7 @@ frontier model in the support roles (r=0.54). Here Haiku researches and Opus
 only reads the result.
 
 The pilot, owner-approved on 2026-12-11: in FutureEval, the first of a
-question's forecasts goes to Opus 5.5 with web search and web fetch in the
+question's forecasts goes to Opus 5.6 with web search and web fetch in the
 same request, given the forecasting prompt (Haiku's research included) and
 told to check and extend it before answering in the prompt's own format. The
 other forecasts are made as before. It is a GeneralLlm, so the SDK and the
@@ -20,7 +20,7 @@ parsers read its answer like any other.
 
 Cost and the cap
 ----------------
-Opus 5.5 at $4 / $20 per million tokens plus $10 per 1,000 searches; fetched
+Opus 5.6 at $4 / $20 per million tokens plus $10 per 1,000 searches; fetched
 pages are billed as input tokens. A request with tools runs the search loop
 server-side, so one call can bill a few hundred thousand input tokens; the
 tools' max_uses and max_content_tokens bound it. Every request is recorded in
@@ -46,7 +46,7 @@ import spend
 
 logger = logging.getLogger(__name__)
 
-MODEL = "anthropic/claude-opus-5-5"
+MODEL = "anthropic/claude-opus-5-6"
 EFFORT = "high"
 #: The answer comes after the searches, in the same response; thinking counts.
 MAX_TOKENS = 32000
@@ -158,7 +158,7 @@ CODE_RESULTS = ("bash_code_execution_tool_result", "code_execution_tool_result",
 
 
 class AgentLlm(GeneralLlm):
-    """Opus 5.5 with web search and web fetch, as a GeneralLlm. ``gate`` is
+    """Opus 5.6 with web search and web fetch, as a GeneralLlm. ``gate`` is
     asked before every call; False raises, so the router's fallback answers."""
 
     def __init__(self, model: str = MODEL, effort: str = EFFORT, timeout: float = TIMEOUT,

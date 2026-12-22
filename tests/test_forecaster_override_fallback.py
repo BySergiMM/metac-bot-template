@@ -148,26 +148,26 @@ class BudgetForecasterTests(Case):
         self.assertEqual(llm.model, spend.BUDGET_FORECASTER)
 
     def test_a_sonnet_refusal_is_served_by_haiku(self):
-        fake = ByModel(**{"claude-sonnet-5-5": reply(LEAK, stop="refusal"),
+        fake = ByModel(**{"claude-sonnet-5-6": reply(LEAK, stop="refusal"),
                           "claude-haiku-5-5": reply("Reasoning.\nProbability: 37%")})
         prediction = self.predict(self.bot(BOTMOD.budget_forecaster()), fake)
-        self.assertEqual(fake.asked, ["claude-sonnet-5-5", "claude-haiku-5-5"])
+        self.assertEqual(fake.asked, ["claude-sonnet-5-6", "claude-haiku-5-5"])
         self.assertAlmostEqual(prediction.prediction_value, 0.37)
 
     def test_a_sonnet_timeout_is_served_by_haiku(self):
-        fake = ByModel(**{"claude-sonnet-5-5": TimeoutError("read timed out"),
+        fake = ByModel(**{"claude-sonnet-5-6": TimeoutError("read timed out"),
                           "claude-haiku-5-5": reply("Probability: 37%")})
         prediction = self.predict(self.bot(BOTMOD.budget_forecaster()), fake)
-        self.assertEqual(fake.asked, ["claude-sonnet-5-5", "claude-haiku-5-5"])
+        self.assertEqual(fake.asked, ["claude-sonnet-5-6", "claude-haiku-5-5"])
         self.assertAlmostEqual(prediction.prediction_value, 0.37)
 
     def test_control_the_bare_sonnet_of_before_loses_the_sample(self):
-        fake = ByModel(**{"claude-sonnet-5-5": reply(LEAK, stop="refusal"),
+        fake = ByModel(**{"claude-sonnet-5-6": reply(LEAK, stop="refusal"),
                           "claude-haiku-5-5": reply("Probability: 37%")})
         bare = claude_llm.ClaudeLlm(model=spend.BUDGET_FORECASTER, effort="high", timeout=420)
         with self.assertRaises(RuntimeError):
             self.predict(self.bot(bare), fake)
-        self.assertEqual(fake.asked, ["claude-sonnet-5-5"])
+        self.assertEqual(fake.asked, ["claude-sonnet-5-6"])
 
     def test_the_override_is_what_get_llm_hands_out(self):
         llm = BOTMOD.budget_forecaster()
@@ -180,7 +180,7 @@ class SampleFailedTests(Case):
     def failing(self):
         """The whole chain fails, each link with the would-be forecast in its
         exception message."""
-        fake = ByModel(**{"claude-sonnet-5-5": RuntimeError(LEAK),
+        fake = ByModel(**{"claude-sonnet-5-6": RuntimeError(LEAK),
                           "claude-haiku-5-5": RuntimeError(LEAK)})
         return self.bot(BOTMOD.budget_forecaster()), fake
 
@@ -203,7 +203,7 @@ class SampleFailedTests(Case):
         self.assertNotIn("Probability", line)
 
     def test_a_successful_sample_logs_nothing_of_the_kind(self):
-        fake = ByModel(**{"claude-sonnet-5-5": reply("Probability: 37%"),
+        fake = ByModel(**{"claude-sonnet-5-6": reply("Probability: 37%"),
                           "claude-haiku-5-5": reply("Probability: 37%")})
         with self.assertLogs(BOTMOD.logger, level="INFO") as logs:
             self.predict(self.bot(BOTMOD.budget_forecaster()), fake)

@@ -91,7 +91,7 @@ class LedgerCase(unittest.TestCase):
 
     def line(self, usd, phase="forecast", when=NOW - timedelta(days=10)):
         return {"t": when.isoformat(), "run": "r0", "tour": "futureeval", "q": 1,
-                "phase": phase, "provider": "anthropic", "model": "claude-opus-5-5",
+                "phase": phase, "provider": "anthropic", "model": "claude-opus-5-6",
                 "in": 1, "out": 1, "searches": 0, "usd": usd}
 
 
@@ -106,7 +106,7 @@ class AgentLlmTests(LedgerCase):
         out = self.invoke(fake)
         self.assertEqual(out, "Checked. Probability: 61%")
         request = fake.requests[0]
-        self.assertEqual(request["model"], "claude-opus-5-5")
+        self.assertEqual(request["model"], "claude-opus-5-6")
         self.assertEqual(request["output_config"], {"effort": "high"})
         self.assertEqual(request["thinking"], {"type": "adaptive"})
         kinds = {t["name"]: t for t in request["tools"]}
@@ -193,7 +193,7 @@ class AgentLlmTests(LedgerCase):
         with self.assertLogs(agent_llm.logger, level="INFO") as logs:
             self.invoke(fake)
         joined = "\n".join(logs.output)
-        self.assertIn("agent_llm model=claude-opus-5-5", joined)
+        self.assertIn("agent_llm model=claude-opus-5-6", joined)
         self.assertNotIn("secret", joined)
         self.assertNotIn("61%", joined)
 
@@ -409,7 +409,7 @@ class MainWiringTests(unittest.TestCase):
             bot = main.SummerTemplateBot2026(
                 research_reports_per_question=1, predictions_per_research_report=1,
                 publish_reports_to_metaculus=False, skip_previously_forecasted_questions=False,
-                llms={"default": "anthropic/claude-opus-5-5", "summarizer": "anthropic/claude-haiku-5-5",
+                llms={"default": "anthropic/claude-opus-5-6", "summarizer": "anthropic/claude-haiku-5-5",
                       "researcher": "no_research", "parser": "anthropic/claude-haiku-5-5"},
             )
             self.assertNotIsInstance(bot.get_llm("default", "llm"), agent_llm.AgentRouter)
