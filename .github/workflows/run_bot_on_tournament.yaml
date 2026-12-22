@@ -86,6 +86,9 @@ jobs:
     # The budget and thresholds are repository variables (Settings -> Secrets
     # and variables -> Actions -> Variables) with these defaults.
     env:
+      # Alerts are written here (scripts/notify.py) and uploaded by the last
+      # step; the Dagu job metaculus-alertas on gl65 sends them on WhatsApp.
+      ALERT_OUTBOX: alerts_outbox.jsonl
       SPEND_LEDGER_PATH: spend_ledger.jsonl
       CLAUDE_BUDGET_USD: ${{ vars.CLAUDE_BUDGET_USD || '100' }}
       SPEND_ALERT_THRESHOLDS: ${{ vars.SPEND_ALERT_THRESHOLDS || '0.8,1.0' }}
@@ -520,3 +523,16 @@ jobs:
         env:
           CALLMEBOT_APIKEY: ${{ secrets.CALLMEBOT_APIKEY }}
           CALLMEBOT_PHONE_NUMBER: ${{ secrets.CALLMEBOT_PHONE_NUMBER }}
+
+      # World-readable, like this log: the alerts carry post ids, counts and
+      # spend, never a forecast or its reasoning. always() so that a failed or
+      # timed-out job still hands over its alerts. Must stay the last step.
+      - name: Keep the alerts for gl65
+        if: ${{ always() && hashFiles('alerts_outbox.jsonl') != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: bot-alerts
+          path: alerts_outbox.jsonl
+          overwrite: true
+          retention-days: 7

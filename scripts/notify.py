@@ -33,11 +33,17 @@ Required environment variables for the `whatsapp` subcommand:
     CALLMEBOT_PHONE_NUMBER  destination number, E.164 format (e.g. "+34600000000")
 
 Neither value is ever printed, logged, or included in an exception message.
+
+Outbox: with ALERT_OUTBOX=<file> set, nothing is sent from here and neither
+variable is needed. The message is appended to that file as one JSON line and
+somebody else delivers it: CallMeBot has answered 403 since 2026-11-02, so the
+forecast workflow uploads the file and gl65 sends it through its own gateway.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -108,6 +114,17 @@ def send_whatsapp(
         raise DeliveryError("CallMeBot refused the message (HTTP 200)")
 
 
+def queue_message(message: str, path: str) -> None:
+    """Append one message to the outbox instead of sending it."""
+    if not message.strip():
+        raise NotifyError("refusing to queue an empty message")
+    try:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"text": message.strip()}, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        raise DeliveryError("could not write the outbox: {0}".format(type(exc).__name__)) from None
+
+
 def _read_message(args: argparse.Namespace) -> str:
     if args.message is not None:
         return args.message
@@ -119,6 +136,11 @@ def _read_message(args: argparse.Namespace) -> str:
 def _cmd_whatsapp(args: argparse.Namespace) -> int:
     try:
         message = _read_message(args)
+        outbox = os.environ.get("ALERT_OUTBOX")
+        if outbox:
+            queue_message(message, outbox)
+            print("notify.py: whatsapp message queued")
+            return 0
         api_key = _require_env("CALLMEBOT_APIKEY")
         phone_number = _require_env("CALLMEBOT_PHONE_NUMBER")
         send_whatsapp(message, api_key=api_key, phone_number=phone_number)

@@ -985,6 +985,9 @@ class WorkflowInvariants(unittest.TestCase):
         # The Monday WhatsApp text: the bot's own places, points and month's
         # spend, all of it already printed in the same run's public log.
         "weekly_report.yaml": {"message.txt"},
+        # Alert texts: post ids, counts and spend, which the public log and
+        # step summary already show. Never a forecast (test_alert_outbox.py).
+        "run_bot_on_tournament.yaml": {"alerts_outbox.jsonl"},
     }
 
     @staticmethod
