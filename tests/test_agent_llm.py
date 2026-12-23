@@ -325,6 +325,48 @@ class SprintTests(LedgerCase):
                 self.assertEqual(spend.agent_samples(when, "futureeval"),
                                  spend.SPRINT_AGENT_SAMPLES if on else 1)
 
+    def test_fewer_agent_samples_while_the_money_goes_faster_than_the_days(self):
+        # SPRINT is 3.5 days in, 7.5 from the close: one sample fewer from
+        # 0.375 days ahead of an even spend, two fewer from 1.125.
+        for phase, cap in ((spend.AGENT, spend.SPRINT_AGENT_MAX_USD),
+                           ("research", spend.SPRINT_MAX_USD)):
+            for lead, samples in ((-2.0, 3), (0.3, 3), (0.5, 2), (1.0, 2), (1.3, 1), (4.0, 1)):
+                with self.subTest(phase=phase, lead=lead):
+                    os.remove(self.path)
+                    self.start(SPRINT - timedelta(days=60))
+                    self.write(self.fe((3.5 + lead) * cap / 11, phase=phase))
+                    self.assertEqual(spend.agent_samples(SPRINT, "futureeval"), samples)
+
+    def test_agent_spend_before_the_sprint_does_not_count_against_its_pace(self):
+        self.write(self.fe(14.0, phase=spend.AGENT, when=spend.SPRINT_FROM - timedelta(hours=1)))
+        self.assertEqual(spend.agent_samples(SPRINT, "futureeval"), spend.SPRINT_AGENT_SAMPLES)
+
+    def test_an_unreadable_ledger_leaves_one_agent_sample(self):
+        with mock.patch.object(spend, "final_sprint", return_value=40.0), \
+                mock.patch.object(spend, "load", side_effect=OSError("gone")):
+            self.assertEqual(spend.agent_samples(SPRINT, "futureeval"), 1)
+
+    def test_the_agent_lasts_until_the_close(self):
+        # Figures of 2026-12-23: $0.39 an agent call and, for the rest of the
+        # question, $0.30 with Opus or $0.42 with Fable. At four questions a
+        # day the last day's still get the agent, and nearly all the rest do.
+        for rest in (0.30, 0.42):
+            with self.subTest(rest=rest):
+                os.remove(self.path)
+                self.start(SPRINT - timedelta(days=60))
+                when, used = spend.SPRINT_FROM + timedelta(hours=1), []
+                while when < spend.SPRINT_UNTIL:
+                    on = spend.agent_forecaster(when, "futureeval") is not None
+                    n = spend.agent_samples(when, "futureeval") if on else 0
+                    used.append((when, n))
+                    self.write(self.fe(0.39 * n, phase=spend.AGENT, when=when),
+                               self.fe(rest, when=when))
+                    when += timedelta(hours=6)
+                last = [n for at, n in used if at >= spend.SPRINT_UNTIL - timedelta(days=1)]
+                self.assertTrue(any(last), used)
+                self.assertGreater(sum(n > 0 for _, n in used), 0.9 * len(used))
+                self.assertGreater(sum(n for _, n in used), 1.2 * len(used))
+
     def test_only_futureeval_and_test(self):
         self.assertIsNotNone(spend.final_sprint(SPRINT, "test"))
         for tour in ("minibench", "market_pulse", "cup"):
