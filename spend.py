@@ -725,8 +725,9 @@ def agent_room(cap: float) -> bool:
 # 2026-12-27, so from that day until the close FutureEval spends ahead of the
 # cycle's pace, inside SPRINT_MAX_USD of its own:
 #   * five forecasts a question whatever the pace (prize_forecasts);
-#   * SPRINT_AGENT_SAMPLES of them by the agent, each researching on its own,
-#     with code execution, within SPRINT_AGENT_MAX_USD (agent_forecaster).
+#   * up to SPRINT_AGENT_SAMPLES of them by the agent, each researching on its
+#     own, with code execution, within SPRINT_AGENT_MAX_USD (agent_forecaster),
+#     fewer while that money goes faster than the days do (agent_samples).
 # The 2026-12-18 study of the top ten (memory: top10-research-2026-12-18)
 # found them +11 a question ahead of us on shared questions, most of it where
 # the deciding figure was already published and they computed from it, and in
@@ -743,8 +744,14 @@ SPRINT_TOURNAMENTS = ("futureeval", "test")
 SPRINT_MAX_USD = 40.0
 #: The agent's share of it (agent_forecaster's cap during the sprint).
 SPRINT_AGENT_MAX_USD = 30.0
-#: Of WIDE_FORECASTS: the agent's samples; the usual forecaster makes the rest.
+#: Of WIDE_FORECASTS: the agent's samples at most; the usual forecaster makes
+#: the rest.
 SPRINT_AGENT_SAMPLES = 3
+#: How far ahead of an even spend the sprint may be, as a share of the days
+#: left, before a question gets one agent sample fewer, and then only one. A
+#: share, so that the margin closes with the tournament: a fixed one runs out
+#: of money that many days early.
+SPRINT_LEAD_SHARES = (0.05, 0.15)
 
 
 def _sprint_cap() -> float:
@@ -796,10 +803,35 @@ def final_sprint(now: datetime | None = None, tournament: str | None = None) -> 
         return None
 
 
+def sprint_lead(lines: list[dict], tournament: str, now: datetime) -> float:
+    """How many days ahead of an even spend the sprint is, as a share of the
+    days left: the larger of the agent's money against its cap and all of the
+    tournament's against its own."""
+    days = (SPRINT_UNTIL - SPRINT_FROM) / timedelta(days=1)
+    used = max((spent / cap if cap > 0 else 1.0) for spent, cap in (
+        (agent_spent(lines, SPRINT_FROM), _sprint_agent_cap()),
+        (sprint_spent(lines, tournament), _sprint_cap())))
+    gone = (now - SPRINT_FROM) / timedelta(days=1)
+    return (used * days - gone) / (days - gone)
+
+
 def agent_samples(now: datetime | None = None, tournament: str | None = None) -> int:
-    """How many of a question's forecasts the agent makes: SPRINT_AGENT_SAMPLES
-    during the final sprint, otherwise one."""
-    return SPRINT_AGENT_SAMPLES if final_sprint(now, tournament) is not None else 1
+    """How many of a question's forecasts the agent makes: one outside the
+    final sprint. In it SPRINT_AGENT_SAMPLES, one fewer for each step of
+    SPRINT_LEAD_SHARES the sprint is ahead of an even spend. Three on every
+    question would use the agent's money up days before the close (2026-12-23:
+    $0.39 a call with Opus 5.6, four to seven questions a day), and the
+    questions after that would have no agent at all. One on any error."""
+    now = now or datetime.now(timezone.utc)
+    tournament = tournament if tournament is not None else _tournament
+    if final_sprint(now, tournament) is None:
+        return 1
+    try:
+        lead = sprint_lead(load(), tournament, now)
+    except Exception as exc:  # noqa: BLE001
+        _warn_once("sprint", exc)
+        return 1
+    return max(1, SPRINT_AGENT_SAMPLES - sum(lead >= step for step in SPRINT_LEAD_SHARES))
 
 
 #: Where the forecasters should be Opus while there is budget.
