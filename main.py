@@ -89,7 +89,7 @@ def _qtype(question) -> str:
 
 def budget_forecaster():
     """The prize tournaments' forecaster once over budget (spend.prize_forecasts
-    == 0): Sonnet 5.6 at high effort, then Haiku, through FallbackLlm like the
+    == 0): Opus 5.6 at high effort, then Haiku, through FallbackLlm like the
     pinned forecaster. A bare ClaudeLlm here failed the sample outright on one
     refusal or timeout, because SummerTemplateBot2026.get_llm hands the
     override out as it is (2026-11-22)."""
@@ -346,10 +346,10 @@ class SummerTemplateBot2026(ForecastBot):
     cheap_forecast = False
 
     #: The forecaster for the prize tournaments once the budget is spent
-    #: (spend.prize_forecasts() == 0): Sonnet 5.6 at high effort, not Haiku
+    #: (spend.prize_forecasts() == 0): Opus 5.6 at high effort, not Haiku
     #: (2026-11-16, leaders research: a weak model voting is what the top bots
-    #: avoid; Metaculus' template scored 476 with Sonnet 5.5 against 445 with
-    #: Opus 5.5 on the Fall 2026 FutureEval board, at half Opus's price).
+    #: avoid). Sonnet until 2026-12-24, when it proved dearer than Opus
+    #: (spend.BUDGET_FORECASTER).
     #: None means the pinned forecaster.
     forecaster_override = None
 
@@ -1543,7 +1543,7 @@ if __name__ == "__main__":
     logger.info("prize_forecasts opus=%d wide=%d", opus_forecasts, wide_forecasts)
 
     def forecast_with_opus(wide: bool = False) -> None:
-        # Over budget, the prize tournaments fall back to Sonnet, not Haiku,
+        # Over budget, the prize tournaments keep Opus (spend.BUDGET_FORECASTER)
         # with the count of the tight plan.
         template_bot.cheap_forecast = False
         template_bot.agent_forecaster = None

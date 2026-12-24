@@ -355,15 +355,16 @@ class MainWiringTests(unittest.TestCase):
         haiku = self.tail[self.tail.index("def forecast_with_haiku()"):]
         self.assertIn("predictions_per_research_report = spend.PRIZE_FORECASTS\n", haiku[:400])
 
-    def test_over_budget_the_prize_tournaments_forecast_with_sonnet(self):
+    def test_over_budget_the_prize_tournaments_keep_opus(self):
         """spend.prize_forecasts() == 0 used to hand the prize tournaments to
-        Haiku; since 2026-11-16 they get Sonnet 5.5 at high effort."""
+        Haiku, then (2026-11-16) to Sonnet; since 2026-12-24 they keep Opus 5.6,
+        which costs less per forecast than Sonnet 5.6."""
         body = self.tail[self.tail.index("def forecast_with_opus("):self.tail.index("def forecast_with_haiku()")]
         self.assertIn("template_bot.cheap_forecast = False", body)
         self.assertIn("budget_forecaster() if opus_forecasts == 0 else None", body)
         self.assertIn('claude_llm.ClaudeLlm(model=spend.BUDGET_FORECASTER, effort="high"', self.src)
         self.assertIn("return fallback_llm.FallbackLlm([", self.src)
-        self.assertEqual(spend.BUDGET_FORECASTER, "anthropic/claude-sonnet-5-6")
+        self.assertEqual(spend.BUDGET_FORECASTER, "anthropic/claude-opus-5-6")
         haiku = self.tail[self.tail.index("def forecast_with_haiku()"):]
         self.assertIn("template_bot.forecaster_override = None", haiku[:300])
 

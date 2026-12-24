@@ -465,7 +465,7 @@ WIDE_FORECASTS_TIGHT = 3
 def prize_forecasts(now: datetime | None = None, tournament: str | None = None) -> int:
     """How many Opus forecasts a prize question gets: PRIZE_FORECASTS
     (WIDE_FORECASTS in WIDE_TOURNAMENTS), fewer while the cycle's projected
-    spend reaches the budget, 0 once over_budget (Sonnet then, see main.py).
+    spend reaches the budget, 0 once over_budget (PRIZE_FORECASTS_TIGHT then, see main.py).
     Claude is the only key, so this is what keeps the month inside it. The
     full count on any error or without a day of data: over_budget still stops
     it. During the final sprint (final_sprint) FutureEval keeps the full count
@@ -487,9 +487,13 @@ def prize_forecasts(now: datetime | None = None, tournament: str | None = None) 
 
 
 #: The prize tournaments' forecaster once over budget (main.budget_forecaster):
-#: Sonnet 5.6 at high effort, about half Opus's price, instead of Haiku.
-BUDGET_FORECASTER = "anthropic/claude-sonnet-5-6"
-#: Behind it when Sonnet refuses, times out or errors, as in the pinned chain.
+#: Opus 5.6 still, only with fewer forecasts (PRIZE_FORECASTS_TIGHT) and light
+#: research. It was Sonnet from 2026-11-16, at half Opus's price per token, but
+#: Sonnet 5.6 at high effort writes far more of them: the first question of
+#: 2026-12-24 took 7100-8700 output tokens a forecast, $0.172 for two, against
+#: about 1000 and $0.109 for three with Opus 5.6 three hours before.
+BUDGET_FORECASTER = "anthropic/claude-opus-5-6"
+#: Behind it when Opus refuses, times out or errors.
 BUDGET_FORECASTER_FALLBACK = "anthropic/claude-haiku-5-5"
 
 

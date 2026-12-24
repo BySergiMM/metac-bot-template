@@ -454,7 +454,7 @@ class ChainTests(LedgerCase):
         fable, opus, previous, sonnet = llm._backends
         self.assertEqual([b.model for b in llm._backends],
                          [FABLE, pin_models.OPUS_FORECASTER, "anthropic/claude-opus-5-5",
-                          spend.BUDGET_FORECASTER])
+                          "anthropic/claude-sonnet-5-6"])
         self.assertEqual((fable.effort, fable.max_tokens, fable.max_retries), ("high", 32000, 0))
         self.assertEqual(opus.effort, pin_models.FORECASTER_REASONING[pin_models.OPUS_FORECASTER])
         self.assertEqual((opus.max_tokens, opus.max_retries, opus.gate), (claude_llm.MAX_TOKENS, None, None))
