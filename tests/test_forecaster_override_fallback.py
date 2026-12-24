@@ -4,7 +4,7 @@ SummerTemplateBot2026.get_llm hands forecaster_override out as it is, so until
 2026-11-22 the over-budget forecaster -- a bare ClaudeLlm on Sonnet 5.5 -- lost
 the sample on one refusal or timeout, where the pinned forecaster's chain would
 have asked the next model. main.budget_forecaster now returns a FallbackLlm,
-Sonnet then Haiku.
+Opus 5.6 then Haiku (Sonnet first until 2026-12-24).
 
 These run the REAL main.py bot, ClaudeLlm and FallbackLlm with only the
 Anthropic client replaced, and make the first model actually fail: a guard
@@ -139,7 +139,7 @@ class Case(unittest.TestCase):
 
 
 class BudgetForecasterTests(Case):
-    def test_it_is_a_chain_sonnet_then_haiku(self):
+    def test_it_is_a_chain_opus_then_haiku(self):
         llm = BOTMOD.budget_forecaster()
         self.assertIsInstance(llm, fallback_llm.FallbackLlm)
         self.assertEqual([b.model for b in llm._backends],
@@ -147,27 +147,27 @@ class BudgetForecasterTests(Case):
         self.assertEqual(llm._backends[0].effort, "high")
         self.assertEqual(llm.model, spend.BUDGET_FORECASTER)
 
-    def test_a_sonnet_refusal_is_served_by_haiku(self):
-        fake = ByModel(**{"claude-sonnet-5-6": reply(LEAK, stop="refusal"),
+    def test_an_opus_refusal_is_served_by_haiku(self):
+        fake = ByModel(**{"claude-opus-5-6": reply(LEAK, stop="refusal"),
                           "claude-haiku-5-5": reply("Reasoning.\nProbability: 37%")})
         prediction = self.predict(self.bot(BOTMOD.budget_forecaster()), fake)
-        self.assertEqual(fake.asked, ["claude-sonnet-5-6", "claude-haiku-5-5"])
+        self.assertEqual(fake.asked, ["claude-opus-5-6", "claude-haiku-5-5"])
         self.assertAlmostEqual(prediction.prediction_value, 0.37)
 
-    def test_a_sonnet_timeout_is_served_by_haiku(self):
-        fake = ByModel(**{"claude-sonnet-5-6": TimeoutError("read timed out"),
+    def test_an_opus_timeout_is_served_by_haiku(self):
+        fake = ByModel(**{"claude-opus-5-6": TimeoutError("read timed out"),
                           "claude-haiku-5-5": reply("Probability: 37%")})
         prediction = self.predict(self.bot(BOTMOD.budget_forecaster()), fake)
-        self.assertEqual(fake.asked, ["claude-sonnet-5-6", "claude-haiku-5-5"])
+        self.assertEqual(fake.asked, ["claude-opus-5-6", "claude-haiku-5-5"])
         self.assertAlmostEqual(prediction.prediction_value, 0.37)
 
-    def test_control_the_bare_sonnet_of_before_loses_the_sample(self):
-        fake = ByModel(**{"claude-sonnet-5-6": reply(LEAK, stop="refusal"),
+    def test_control_the_bare_model_of_before_loses_the_sample(self):
+        fake = ByModel(**{"claude-opus-5-6": reply(LEAK, stop="refusal"),
                           "claude-haiku-5-5": reply("Probability: 37%")})
         bare = claude_llm.ClaudeLlm(model=spend.BUDGET_FORECASTER, effort="high", timeout=420)
         with self.assertRaises(RuntimeError):
             self.predict(self.bot(bare), fake)
-        self.assertEqual(fake.asked, ["claude-sonnet-5-6"])
+        self.assertEqual(fake.asked, ["claude-opus-5-6"])
 
     def test_the_override_is_what_get_llm_hands_out(self):
         llm = BOTMOD.budget_forecaster()
@@ -180,7 +180,7 @@ class SampleFailedTests(Case):
     def failing(self):
         """The whole chain fails, each link with the would-be forecast in its
         exception message."""
-        fake = ByModel(**{"claude-sonnet-5-6": RuntimeError(LEAK),
+        fake = ByModel(**{"claude-opus-5-6": RuntimeError(LEAK),
                           "claude-haiku-5-5": RuntimeError(LEAK)})
         return self.bot(BOTMOD.budget_forecaster()), fake
 
@@ -203,7 +203,7 @@ class SampleFailedTests(Case):
         self.assertNotIn("Probability", line)
 
     def test_a_successful_sample_logs_nothing_of_the_kind(self):
-        fake = ByModel(**{"claude-sonnet-5-6": reply("Probability: 37%"),
+        fake = ByModel(**{"claude-opus-5-6": reply("Probability: 37%"),
                           "claude-haiku-5-5": reply("Probability: 37%")})
         with self.assertLogs(BOTMOD.logger, level="INFO") as logs:
             self.predict(self.bot(BOTMOD.budget_forecaster()), fake)
